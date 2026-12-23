@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Thermal Glide v2.2 — Multi-Zone HVAC & Compressor Power Auditor</title>
+  <title>Thermal Glide v2.3 — Multi-Zone HVAC &amp; Compressor Power Auditor</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.js"></script>
@@ -19,9 +19,12 @@
       --off: #f59e0b;
       --b2: #a855f7;
       --mb: #10b981;
+      --outdoor: #cbd5e1;
       --watts: #f43f5e;
       --cool-active: #0ea5e9;
+      --cool-overlap: #38bdf8;
       --heat-active: #f97316;
+      --heat-overlap: #fb923c;
       --idle-mode: #1e3a8a;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -115,7 +118,7 @@
       font-weight: 600;
     }
     .zone-pill:not(.active) { opacity: 0.42; }
-    input[type="datetime-local"] {
+    input[type="datetime-local"], input[type="number"] {
       background: var(--panel-alt);
       color: var(--text);
       border: 1px solid var(--border);
@@ -123,9 +126,10 @@
       padding: 5px 8px;
       font-size: 0.78rem;
     }
+    input[type="number"] { width: 74px; text-align: right; }
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       gap: 12px;
       margin-bottom: 14px;
     }
@@ -136,8 +140,8 @@
       padding: 14px 16px;
     }
     .kpi-title { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-    .kpi-val { font-size: 1.45rem; font-weight: 700; margin: 4px 0 2px; }
-    .kpi-sub { font-size: 0.78rem; color: var(--muted); }
+    .kpi-val { font-size: 1.4rem; font-weight: 700; margin: 4px 0 2px; }
+    .kpi-sub { font-size: 0.76rem; color: var(--muted); }
     .chart-card {
       background: var(--panel);
       border: 1px solid var(--border);
@@ -172,7 +176,7 @@
     }
     .gantt-row {
       display: grid;
-      grid-template-columns: 140px 1fr 75px;
+      grid-template-columns: 148px 1fr 78px;
       align-items: center;
       gap: 10px;
     }
@@ -206,9 +210,19 @@
       text-align: right;
       font-variant-numeric: tabular-nums;
     }
+    .two-col-tables {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+    }
+    @media (min-width: 1180px) {
+      .two-col-tables {
+        grid-template-columns: 1fr 1.35fr;
+      }
+    }
     .table-wrap {
       overflow-x: auto;
-      max-height: 260px;
+      max-height: 280px;
       overflow-y: auto;
     }
     table {
@@ -220,6 +234,7 @@
       padding: 8px 10px;
       text-align: left;
       border-bottom: 1px solid #1e293b;
+      font-variant-numeric: tabular-nums;
     }
     th {
       position: sticky;
@@ -230,6 +245,7 @@
       text-transform: uppercase;
       font-size: 0.72rem;
     }
+    .badge-warn { color: #fbbf24; font-weight: 600; }
     #tooltip {
       position: fixed;
       pointer-events: none;
@@ -241,6 +257,7 @@
       font-size: 0.76rem;
       z-index: 9999;
       display: none;
+      max-width: 300px;
       box-shadow: 0 8px 20px rgba(0,0,0,0.45);
     }
   </style>
@@ -251,8 +268,8 @@
 
   <div class="header-bar">
     <div class="title-block">
-      <h1>Thermal Glide v2.2 — Multi-Zone Telemetry, Compressor Gantt &amp; Power Model</h1>
-      <p>MXZ-4C36NA3 Outdoor Condenser · Synchronized Phase Hand-Off, Cycle &amp; Wattage Auditor</p>
+      <h1>Thermal Glide v2.3 — Multi-Zone Telemetry, Compressor Gantt &amp; Power Auditor</h1>
+      <p>MXZ-4C36NA3 Outdoor Condenser · Exact Event-Driven Sweep Energy, Cycle &amp; LADWP R-1A Cost Model</p>
     </div>
     <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
       <span id="statusBadge" class="status-badge">Auto-Loading Telemetry...</span>
@@ -266,7 +283,7 @@
 
   <div class="controls-bar">
     <div class="control-group" id="zonePills">
-      <span class="control-label">Zones &amp; Power:</span>
+      <span class="control-label">Zones &amp; Overlays:</span>
       <button class="zone-pill active" data-zone="climate.living_room" onclick="toggleZone(this)">
         <span class="dot" style="background:var(--lr)"></span>Living Room
       </button>
@@ -279,8 +296,11 @@
       <button class="zone-pill active" data-zone="climate.bedroom_mitp_heat_pump_1_climate" onclick="toggleZone(this)">
         <span class="dot" style="background:var(--mb)"></span>Master Bed
       </button>
+      <button class="zone-pill active" id="outdoorToggleBtn" onclick="toggleOutdoorLine(this)">
+        <span class="dot" style="background:var(--outdoor)"></span>Outdoor Temp
+      </button>
       <button class="zone-pill active" id="wattsToggleBtn" onclick="toggleWattsLine(this)">
-        <span class="dot" style="background:var(--watts)"></span>Est. Watts (Right Axis)
+        <span class="dot" style="background:var(--watts)"></span>Est. Watts
       </button>
     </div>
 
@@ -295,42 +315,45 @@
       <input type="datetime-local" id="startPicker" onchange="applyCustomRange()" />
       <span style="color:var(--muted); font-size:0.8rem;">to</span>
       <input type="datetime-local" id="endPicker" onchange="applyCustomRange()" />
+      <span class="control-label" style="margin-left:6px;">$/kWh:</span>
+      <input type="number" id="rateInput" value="0.28" min="0.05" max="1.50" step="0.01" onchange="renderAll()" title="LADWP R-1A blended rate ($/kWh)" />
     </div>
   </div>
 
   <div class="kpi-grid">
     <div class="kpi-card">
-      <div class="kpi-title">Total Compressor Runtime</div>
+      <div class="kpi-title">Outdoor Condenser Runtime</div>
       <div class="kpi-val" id="kpiRuntime">--</div>
-      <div class="kpi-sub" id="kpiRuntimeSub">Selected window across active zones</div>
+      <div class="kpi-sub" id="kpiRuntimeSub">Whole-system active · filtered zone sum</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-title">Compressor Cycles &amp; Mean Run</div>
+      <div class="kpi-title">Zone Cycles &amp; Mean Run</div>
       <div class="kpi-val" id="kpiCycles">--</div>
-      <div class="kpi-sub" id="kpiCyclesSub">Short-cycle threshold: &lt; 5.0 min</div>
+      <div class="kpi-sub" id="kpiCyclesSub">Selected zones · short-cycle &lt; 5.0 min</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-title">Multi-Zone Simultaneity</div>
       <div class="kpi-val" id="kpiOverlap">--</div>
-      <div class="kpi-sub" id="kpiOverlapSub">2+ zones cooling together vs solo</div>
+      <div class="kpi-sub" id="kpiOverlapSub">2+ zones active together vs solo (all 4 zones)</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-title">Est. Condenser Energy &amp; Peak</div>
+      <div class="kpi-title">Est. Condenser Energy &amp; Cost</div>
       <div class="kpi-val" id="kpiDelta">--</div>
-      <div class="kpi-sub" id="kpiDeltaSub">Peak Watts &amp; debounced (&ge;15s) ΔT</div>
+      <div class="kpi-sub" id="kpiDeltaSub">Exact sweep kWh · Peak W · Max ΔT</div>
     </div>
   </div>
 
   <div class="chart-card">
     <div class="chart-header">
-      <h2>Ambient Temperature vs. Setpoint Glide (°F) &amp; Condenser Power (W)</h2>
+      <h2>Ambient Temperature vs. Setpoint Glide (°F), Outdoor Temp &amp; Condenser Power (W)</h2>
       <div class="legend-inline">
         <span class="legend-item"><span class="swatch" style="background:var(--lr)"></span>Living Room</span>
         <span class="legend-item"><span class="swatch" style="background:var(--off)"></span>Office</span>
         <span class="legend-item"><span class="swatch" style="background:var(--b2)"></span>Bedroom 2</span>
         <span class="legend-item"><span class="swatch" style="background:var(--mb)"></span>Master Bed</span>
-        <span class="legend-item"><span style="border-bottom:2px dashed #94a3b8; width:14px; display:inline-block;"></span>Target Setpoint</span>
-        <span class="legend-item"><span class="swatch" style="background:rgba(244, 63, 94, 0.45); border:1px solid var(--watts);"></span>Est. Condenser Watts (W)</span>
+        <span class="legend-item"><span style="border-bottom:2px dashed #94a3b8; width:14px; display:inline-block;"></span>Setpoint</span>
+        <span class="legend-item"><span style="border-bottom:2px dotted #cbd5e1; width:14px; display:inline-block;"></span>Outdoor Temp</span>
+        <span class="legend-item"><span class="swatch" style="background:rgba(244, 63, 94, 0.45); border:1px solid var(--watts);"></span>Est. Watts (W)</span>
       </div>
     </div>
     <div class="canvas-wrap-temp">
@@ -340,37 +363,60 @@
 
   <div class="chart-card">
     <div class="chart-header">
-      <h2>Compressor Activity &amp; HVAC Mode State Timeline (Hover Bars for Exact Cycle &amp; Wattage Details)</h2>
+      <h2>Compressor Activity &amp; HVAC Mode State Timeline (Hover Bars for Cycle &amp; Wattage Details)</h2>
       <div class="legend-inline">
-        <span class="legend-item"><span class="swatch" style="background:#38bdf8"></span>2+ Zones Overlap (High Efficiency)</span>
-        <span class="legend-item"><span class="swatch" style="background:var(--cool-active)"></span>Compressor Cooling</span>
-        <span class="legend-item"><span class="swatch" style="background:var(--heat-active)"></span>Compressor Heating</span>
-        <span class="legend-item"><span class="swatch" style="background:var(--idle-mode)"></span>Cool/Heat Idle (Thermo-Off)</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--cool-overlap)"></span>2+ Cooling Overlap</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--cool-active)"></span>Cooling</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--heat-active)"></span>Heating</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--idle-mode)"></span>Idle (Thermo-Off)</span>
         <span class="legend-item"><span class="swatch" style="background:#1e293b; border:1px solid #475569"></span>Off (Coast)</span>
       </div>
     </div>
     <div class="gantt-container" id="ganttContainer"></div>
   </div>
 
-  <div class="chart-card">
-    <div class="chart-header">
-      <h2>Individual Compressor Run Cycles (In Selected Date Window)</h2>
+  <div class="two-col-tables">
+    <div class="chart-card" style="margin-bottom:0;">
+      <div class="chart-header">
+        <h2>Daily Condenser Energy &amp; Cost Summary</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Condenser Active</th>
+              <th>2+ Zone %</th>
+              <th>Peak W</th>
+              <th>Est. kWh</th>
+              <th>Est. Cost</th>
+            </tr>
+          </thead>
+          <tbody id="dailyTableBody"></tbody>
+        </table>
+      </div>
     </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Zone</th>
-            <th>Action</th>
-            <th>Start Time</th>
-            <th>End Time</th>
-            <th>Duration</th>
-            <th>Start &rarr; End Temp</th>
-            <th>Setpoint</th>
-          </tr>
-        </thead>
-        <tbody id="cycleTableBody"></tbody>
-      </table>
+
+    <div class="chart-card" style="margin-bottom:0;">
+      <div class="chart-header">
+        <h2>Individual Compressor Run Cycles (Selected Zones)</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Zone</th>
+              <th>Action</th>
+              <th>Start Time</th>
+              <th>End Time</th>
+              <th>Duration</th>
+              <th>Start &rarr; End Temp</th>
+              <th>Setpoint</th>
+            </tr>
+          </thead>
+          <tbody id="cycleTableBody"></tbody>
+        </table>
+      </div>
     </div>
   </div>
 
@@ -380,6 +426,11 @@ const ZONES = {
   "climate.office_mitp_heat_pump_2_climate": { name: "Office", color: "#f59e0b" },
   "climate.bedroom_2_mitp_heat_pump_3_climate": { name: "Bedroom 2", color: "#a855f7" },
   "climate.bedroom_mitp_heat_pump_1_climate": { name: "Master Bedroom", color: "#10b981" }
+};
+
+const OUTDOOR_SENSORS = {
+  "sensor.bedroom_mitp_heat_pump_1_outdoor_temperature": { name: "Outdoor Condenser", color: "#cbd5e1", dash: [2, 3] },
+  "weather.home": { name: "Weather.home", color: "#64748b", dash: [6, 4] }
 };
 
 const ZONE_REMAP = {
@@ -392,34 +443,60 @@ const ZONE_REMAP = {
   "climate.bedroom_mitp_heat_pump_1_climate": "climate.bedroom_mitp_heat_pump_1_climate"
 };
 
+// Maximum duration to extrapolate an open-ended active cooling/heating state beyond the
+// last recorded event when data is stale or imported offline (prevents phantom kWh).
+const MAX_ACTIVE_TAIL_MS = 60 * 60 * 1000;
+
 let rawRecords = []; // { ts: ms, tsStr, zone, mode, action, curr, targ, delta }
+let envRecords = []; // { ts: ms, tsStr, sensor, val }
 let activeZones = new Set(Object.keys(ZONES));
 let showWattsOverlay = true;
+let showOutdoorOverlay = true;
 let windowStartMs = null;
 let windowEndMs = null;
 let tempChartInstance = null;
+let lastLoadedViaOfflineImport = false;
 
 function setStatus(text, isWarn = false) {
   const el = document.getElementById("statusBadge");
+  if (!el) return;
   el.textContent = text;
   el.style.background = isWarn ? "rgba(245, 158, 11, 0.15)" : "rgba(16, 185, 129, 0.15)";
   el.style.color = isWarn ? "#fbbf24" : "#34d399";
   el.style.borderColor = isWarn ? "rgba(245, 158, 11, 0.35)" : "rgba(16, 185, 129, 0.35)";
 }
 
-function parseTimestampMs(str) {
+function escapeAttr(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function parseTimestampMs(str, tsUtcSec = null) {
+  if (tsUtcSec !== null && tsUtcSec !== undefined && tsUtcSec !== "" && !isNaN(Number(tsUtcSec))) {
+    const n = Number(tsUtcSec);
+    return n > 1e12 ? n : n * 1000;
+  }
   if (!str) return NaN;
   const iso = str.includes("T") ? str : str.replace(" ", "T");
   return new Date(iso).getTime();
 }
 
+function formatLocalDateKey(ms) {
+  const d = new Date(ms);
+  const pad = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 function ingestRows(rowsArray) {
   const seen = new Set(rawRecords.map(r => r.ts + "|" + r.zone));
   for (const r of rowsArray) {
-    const [tsStr, rawZone, mode, action, curr, targ, delta] = r;
+    const [tsStr, rawZone, mode, action, curr, targ, delta, tsUtc] = r;
     const zone = ZONE_REMAP[(rawZone || "").trim()];
     if (!zone || !ZONES[zone]) continue;
-    const ts = parseTimestampMs(tsStr);
+    const ts = parseTimestampMs(tsStr, tsUtc);
     if (isNaN(ts)) continue;
     const key = ts + "|" + zone;
     if (seen.has(key)) continue;
@@ -438,6 +515,47 @@ function ingestRows(rowsArray) {
   rawRecords.sort((a, b) => a.ts - b.ts);
 }
 
+function ingestEnvRows(rowsArray) {
+  if (!Array.isArray(rowsArray) || !rowsArray.length) return;
+  const seen = new Set(envRecords.map(r => r.ts + "|" + r.sensor));
+  for (const r of rowsArray) {
+    const [tsStr, sensor, val, tsUtc] = r;
+    if (!sensor || !OUTDOOR_SENSORS[sensor]) continue;
+    if (val === null || val === "" || isNaN(Number(val))) continue;
+    const ts = parseTimestampMs(tsStr, tsUtc);
+    if (isNaN(ts)) continue;
+    const key = ts + "|" + sensor;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    envRecords.push({ ts, tsStr, sensor, val: Number(val) });
+  }
+  envRecords.sort((a, b) => a.ts - b.ts);
+}
+
+function parseCsvLine(line) {
+  const fields = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      fields.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  fields.push(cur);
+  return fields;
+}
+
 async function autoLoadArchives() {
   let loadedFromArchive = false;
 
@@ -447,6 +565,7 @@ async function autoLoadArchives() {
     if (res.ok) {
       const data = await res.json();
       ingestRows(data.rows || []);
+      ingestEnvRows(data.env_rows || []);
       loadedFromArchive = true;
       setStatus(`Loaded ${rawRecords.length.toLocaleString()} archive states (Updated ${data.updated_at || "recent"})`);
     }
@@ -464,6 +583,7 @@ async function autoLoadArchives() {
           if (mRes.ok) {
             const data = await mRes.json();
             ingestRows(data.rows || []);
+            ingestEnvRows(data.env_rows || []);
           }
         }
         if (rawRecords.length > 0) {
@@ -474,7 +594,7 @@ async function autoLoadArchives() {
     } catch (_) {}
   }
 
-  // 3. Stitch live history from Home Assistant API (with explicit end_time fix)
+  // 3. Stitch live history from Home Assistant API (dynamically covering any gap since archive)
   await syncLiveHistory(true);
 
   if (rawRecords.length > 0) {
@@ -484,14 +604,23 @@ async function autoLoadArchives() {
   }
 }
 
+function computeDynamicLookbackHours(records, nowMs = Date.now()) {
+  if (!records || records.length < 50) return 336;
+  const latestTs = records[records.length - 1].ts;
+  const gapHours = Math.ceil((nowMs - latestTs) / 3600000) + 6;
+  return Math.min(336, Math.max(24, gapHours));
+}
+
 async function syncLiveHistory(silent = false) {
   try {
-    // If no archive is loaded yet, fetch up to 14 days from HA recorder; otherwise stitch the last 48 hours
-    const lookbackHours = rawRecords.length > 500 ? 48 : 336;
+    const lookbackHours = computeDynamicLookbackHours(rawRecords, Date.now());
     const startIso = new Date(Date.now() - lookbackHours * 3600 * 1000).toISOString();
     const endIso = new Date().toISOString();
-    const entityList = Object.keys(ZONES).join(",");
-    // CRITICAL FIX: Explicit end_time prevents Home Assistant from truncating response to 24h after startIso
+    const entityList = [
+      ...Object.keys(ZONES),
+      "sensor.bedroom_mitp_heat_pump_1_outdoor_temperature"
+    ].join(",");
+    // Explicit end_time prevents Home Assistant from truncating response to 24h after startIso
     const apiPath = `history/period/${startIso}?end_time=${encodeURIComponent(endIso)}&filter_entity_id=${entityList}`;
     let historyArrays = null;
 
@@ -531,11 +660,24 @@ async function syncLiveHistory(silent = false) {
     }
 
     const newRows = [];
+    const newEnvRows = [];
+    const pad = n => String(n).padStart(2, "0");
+
     for (const entityStates of (historyArrays || [])) {
       for (const st of entityStates) {
         const dt = new Date(st.last_updated || st.last_changed);
-        const pad = n => String(n).padStart(2, "0");
-        const localStr = `${dt.getFullYear()}-${pad(dt.getMonth()+1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+        if (isNaN(dt.getTime())) continue;
+        const tsUtc = Math.floor(dt.getTime() / 1000);
+        const localStr = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+
+        if (OUTDOOR_SENSORS[st.entity_id]) {
+          const valRaw = st.entity_id === "weather.home" ? st.attributes?.temperature : st.state;
+          if (valRaw !== null && valRaw !== undefined && !isNaN(Number(valRaw))) {
+            newEnvRows.push([localStr, st.entity_id, Number(valRaw), tsUtc]);
+          }
+          continue;
+        }
+
         const attrs = st.attributes || {};
         const curr = attrs.current_temperature ?? null;
         const targ = attrs.temperature ?? null;
@@ -544,15 +686,17 @@ async function syncLiveHistory(silent = false) {
         let delta = 0;
         if (mode === "cool" && curr !== null && targ !== null) delta = Math.max(0, +(curr - targ).toFixed(2));
         if (mode === "heat" && curr !== null && targ !== null) delta = -Math.max(0, +(targ - curr).toFixed(2));
-        newRows.push([localStr, st.entity_id, mode, action, curr, targ, delta]);
+        newRows.push([localStr, st.entity_id, mode, action, curr, targ, delta, tsUtc]);
       }
     }
 
+    lastLoadedViaOfflineImport = false;
     ingestRows(newRows);
+    ingestEnvRows(newEnvRows);
     const spanDays = rawRecords.length > 1
       ? ((rawRecords[rawRecords.length - 1].ts - rawRecords[0].ts) / 86400000).toFixed(1)
       : "0.0";
-    setStatus(`Synced ${rawRecords.length.toLocaleString()} states (${spanDays}d span)`);
+    setStatus(`Synced ${rawRecords.length.toLocaleString()} states (${spanDays}d span · +${lookbackHours}h live)`);
     if (!windowStartMs) setQuickRange(24, document.getElementById("btn24h"));
     else renderAll();
   } catch (e) {
@@ -574,9 +718,22 @@ async function handleManualFiles(evt) {
           locateFile: f => `https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/${f}`
         });
         const db = new SQL.Database(new Uint8Array(buf));
-        const res = db.exec("SELECT timestamp, zone, hvac_mode, hvac_action, current_temp, target_temp, signed_delta_t FROM telemetry ORDER BY timestamp ASC");
+        const colInfo = db.exec("PRAGMA table_info(telemetry)");
+        const colNames = colInfo.length ? colInfo[0].values.map(v => v[1]) : [];
+        const hasUtc = colNames.includes("ts_utc");
+        const query = hasUtc
+          ? "SELECT timestamp, zone, hvac_mode, hvac_action, current_temp, target_temp, signed_delta_t, ts_utc FROM telemetry ORDER BY ts_utc ASC"
+          : "SELECT timestamp, zone, hvac_mode, hvac_action, current_temp, target_temp, signed_delta_t FROM telemetry ORDER BY timestamp ASC";
+        const res = db.exec(query);
         if (res.length > 0 && res[0].values) {
           ingestRows(res[0].values);
+        }
+        const envTable = db.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='environment'");
+        if (envTable.length && envTable[0].values.length) {
+          const envRes = db.exec("SELECT timestamp, sensor, value, ts_utc FROM environment ORDER BY ts_utc ASC");
+          if (envRes.length > 0 && envRes[0].values) {
+            ingestEnvRows(envRes[0].values);
+          }
         }
         db.close();
       } catch (dbErr) {
@@ -592,13 +749,16 @@ async function handleManualFiles(evt) {
             try {
               const j = JSON.parse(txt);
               if (j.rows) ingestRows(j.rows);
+              if (j.env_rows) ingestEnvRows(j.env_rows);
             } catch (_) {}
           } else {
             const lines = txt.trim().split(/\r?\n/);
-            const header = lines[0].split(",");
-            if (header.includes("zone") && header.includes("hvac_mode")) {
-              const rows = lines.slice(1).map(l => l.split(","));
-              ingestRows(rows);
+            if (lines.length > 1) {
+              const header = parseCsvLine(lines[0]).map(h => h.trim());
+              if (header.includes("zone") && header.includes("hvac_mode")) {
+                const rows = lines.slice(1).map(l => parseCsvLine(l));
+                ingestRows(rows);
+              }
             }
           }
           loaded++;
@@ -610,6 +770,7 @@ async function handleManualFiles(evt) {
   }
 
   if (loaded === files.length && rawRecords.length > 0) {
+    lastLoadedViaOfflineImport = true;
     const spanDays = ((rawRecords[rawRecords.length - 1].ts - rawRecords[0].ts) / 86400000).toFixed(1);
     setStatus(`Imported ${files.length} file(s) · ${rawRecords.length.toLocaleString()} records (${spanDays}d span)`);
     setQuickRange(0, null);
@@ -634,20 +795,35 @@ function toggleWattsLine(btn) {
   renderAll();
 }
 
+function toggleOutdoorLine(btn) {
+  showOutdoorOverlay = !showOutdoorOverlay;
+  btn.classList.toggle("active", showOutdoorOverlay);
+  renderAll();
+}
+
 function toLocalInputString(ms) {
   const d = new Date(ms);
   const pad = n => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function computeAnchorEndMs(records, isOffline, nowMs = Date.now()) {
+  const lastRecTs = records[records.length - 1].ts;
+  // Anchor to the dataset end for offline imports or archives older than 1 hour so we never
+  // project stale states forward to "now" and fabricate phantom compressor runtime.
+  if (isOffline || (nowMs - lastRecTs > 3600 * 1000)) {
+    return lastRecTs;
+  }
+  return Math.max(lastRecTs, nowMs);
 }
 
 function setQuickRange(hours, btnEl) {
   document.querySelectorAll(".controls-bar .btn").forEach(b => b.classList.remove("active"));
   if (btnEl) btnEl.classList.add("active");
   if (!rawRecords.length) return;
-  const maxTs = Math.max(rawRecords[rawRecords.length - 1].ts, Date.now());
+  const maxTs = computeAnchorEndMs(rawRecords, lastLoadedViaOfflineImport, Date.now());
   const minTs = rawRecords[0].ts;
   windowEndMs = maxTs;
-  // CRITICAL FIX: Allow the selected timeframe (3d, 7d, 30d) to set the true X-axis window without clamping to a 24h minTs
   windowStartMs = hours > 0 ? (maxTs - hours * 3600 * 1000) : minTs;
   document.getElementById("startPicker").value = toLocalInputString(windowStartMs);
   document.getElementById("endPicker").value = toLocalInputString(windowEndMs);
@@ -663,13 +839,23 @@ function applyCustomRange() {
   renderAll();
 }
 
-function buildZoneIntervals(zoneId, startMs, endMs) {
-  const zRows = rawRecords.filter(r => r.zone === zoneId && r.ts <= endMs);
+function buildZoneIntervals(records, zoneId, startMs, endMs, maxActiveTailMs = MAX_ACTIVE_TAIL_MS) {
+  const zRows = records.filter(r => r.zone === zoneId && r.ts <= endMs);
   if (!zRows.length) return [];
   const intervals = [];
   for (let i = 0; i < zRows.length; i++) {
     const cur = zRows[i];
-    const nextTs = i + 1 < zRows.length ? Math.min(endMs, zRows[i + 1].ts) : endMs;
+    const isLast = i + 1 >= zRows.length;
+    const isActive = cur.action === "cooling" || cur.action === "heating";
+    let nextTs;
+    if (!isLast) {
+      nextTs = Math.min(endMs, zRows[i + 1].ts);
+    } else if (isActive) {
+      // Cap open-ended active compressor tail so offline/stale data never fabricates runtime
+      nextTs = Math.min(endMs, cur.ts + maxActiveTailMs);
+    } else {
+      nextTs = endMs;
+    }
     if (nextTs <= startMs) continue;
     const segStart = Math.max(startMs, cur.ts);
     const segEnd = nextTs;
@@ -690,20 +876,17 @@ function buildZoneIntervals(zoneId, startMs, endMs) {
   return intervals;
 }
 
-function buildZoneChartSeries(zoneId, startMs, endMs, field) {
-  const zRows = rawRecords.filter(r => r.zone === zoneId && r[field] !== null && r.ts <= endMs);
+function buildZoneChartSeries(records, zoneId, startMs, endMs, field) {
+  const zRows = records.filter(r => r.zone === zoneId && r[field] !== null && r.ts <= endMs);
   if (!zRows.length) return [];
   const pts = [];
 
-  // Carry forward the last known state prior to windowStartMs so lines don't start blank
   let prior = null;
   for (const r of zRows) {
     if (r.ts < startMs) prior = r;
     else break;
   }
-  if (prior) {
-    pts.push({ x: startMs, y: prior[field] });
-  }
+  if (prior) pts.push({ x: startMs, y: prior[field] });
 
   for (const r of zRows) {
     if (r.ts >= startMs && r.ts <= endMs) {
@@ -711,7 +894,6 @@ function buildZoneChartSeries(zoneId, startMs, endMs, field) {
     }
   }
 
-  // Extend the last known state to windowEndMs so lines don't cut off at 10:00 PM shutoff
   const lastKnown = zRows[zRows.length - 1];
   if (lastKnown && lastKnown.ts < endMs) {
     if (pts.length === 0) pts.push({ x: Math.max(startMs, lastKnown.ts), y: lastKnown[field] });
@@ -720,25 +902,241 @@ function buildZoneChartSeries(zoneId, startMs, endMs, field) {
   return pts;
 }
 
+function buildEnvChartSeries(records, sensorId, startMs, endMs) {
+  const rows = records.filter(r => r.sensor === sensorId && r.ts <= endMs);
+  if (!rows.length) return [];
+  const pts = [];
+  let prior = null;
+  for (const r of rows) {
+    if (r.ts < startMs) prior = r;
+    else break;
+  }
+  if (prior) pts.push({ x: startMs, y: prior.val });
+  for (const r of rows) {
+    if (r.ts >= startMs && r.ts <= endMs) pts.push({ x: r.ts, y: r.val });
+  }
+  const lastKnown = rows[rows.length - 1];
+  if (lastKnown && lastKnown.ts < endMs && (endMs - lastKnown.ts <= 6 * 3600 * 1000)) {
+    pts.push({ x: endMs, y: lastKnown.val });
+  }
+  return pts;
+}
+
+function estimateCondenserWatts(activeCount, idleFanCount, sumDelta) {
+  if (activeCount <= 0) {
+    return 15 + (idleFanCount * 7);
+  }
+  return Math.min(3150, Math.round(420 + (activeCount - 1) * 180 + (sumDelta * 320)));
+}
+
+/**
+ * Exact event-driven sweep-line across all 4 zones' intervals inside [startMs, endMs].
+ * Eliminates zoom-dependent kWh/runtime drift from fixed-bucket midpoint sampling.
+ */
+function computeSystemSweep(fullSystemIntervals, startMs, endMs) {
+  const zoneIds = Object.keys(fullSystemIntervals);
+  const boundarySet = new Set([startMs, endMs]);
+  for (const zId of zoneIds) {
+    for (const seg of fullSystemIntervals[zId]) {
+      if (seg.start >= startMs && seg.start <= endMs) boundarySet.add(seg.start);
+      if (seg.end >= startMs && seg.end <= endMs) boundarySet.add(seg.end);
+    }
+  }
+  const boundaries = Array.from(boundarySet).sort((a, b) => a - b);
+
+  // Advancing pointers per zone (O(N) total sweep)
+  const ptr = {};
+  for (const zId of zoneIds) ptr[zId] = 0;
+
+  let activeCondenserMin = 0;
+  let overlapCondenserMin = 0;
+  let totalKwh = 0;
+  let peakWatts = 15;
+  const rawSlices = [];
+  const dailyMap = {};
+
+  function addDailyPortion(sStart, sEnd, watts, activeCount) {
+    // Split slice across local midnight boundaries for exact per-day kWh accounting
+    let cursor = sStart;
+    while (cursor < sEnd) {
+      const d = new Date(cursor);
+      const nextMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime();
+      const segEnd = Math.min(sEnd, nextMidnight);
+      const dtMin = (segEnd - cursor) / 60000;
+      const dayKey = formatLocalDateKey(cursor);
+      if (!dailyMap[dayKey]) {
+        dailyMap[dayKey] = { date: dayKey, activeMin: 0, overlapMin: 0, kwh: 0, peakWatts: 15 };
+      }
+      const entry = dailyMap[dayKey];
+      entry.kwh += (watts * (dtMin / 60)) / 1000;
+      if (watts > entry.peakWatts) entry.peakWatts = watts;
+      if (activeCount > 0) {
+        entry.activeMin += dtMin;
+        if (activeCount >= 2) entry.overlapMin += dtMin;
+      }
+      cursor = segEnd;
+    }
+  }
+
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    const t0 = boundaries[i];
+    const t1 = boundaries[i + 1];
+    if (t1 <= t0) continue;
+    const dtMin = (t1 - t0) / 60000;
+
+    let coolCount = 0;
+    let heatCount = 0;
+    let idleFanCount = 0;
+    let sumDelta = 0;
+
+    for (const zId of zoneIds) {
+      const list = fullSystemIntervals[zId];
+      let p = ptr[zId];
+      while (p < list.length && list[p].end <= t0) p++;
+      ptr[zId] = p;
+      const seg = p < list.length ? list[p] : null;
+      if (seg && seg.start <= t0 && seg.end >= t1) {
+        if (seg.action === "cooling") {
+          coolCount++;
+          sumDelta += Math.max(0.5, Math.abs(seg.delta || 0.5));
+        } else if (seg.action === "heating") {
+          heatCount++;
+          sumDelta += Math.max(0.5, Math.abs(seg.delta || 0.5));
+        } else if (seg.mode !== "off") {
+          idleFanCount++;
+        }
+      }
+    }
+
+    const activeCount = coolCount + heatCount;
+    const estWatts = estimateCondenserWatts(activeCount, idleFanCount, sumDelta);
+    if (estWatts > peakWatts) peakWatts = estWatts;
+    totalKwh += (estWatts * (dtMin / 60)) / 1000;
+    if (activeCount > 0) {
+      activeCondenserMin += dtMin;
+      if (activeCount >= 2) overlapCondenserMin += dtMin;
+    }
+    addDailyPortion(t0, t1, estWatts, activeCount);
+
+    const modeKind = heatCount > 0 ? "heat" : (coolCount > 0 ? "cool" : "idle");
+    rawSlices.push({ start: t0, end: t1, durMin: dtMin, activeCount, modeKind, sumDelta, estWatts });
+  }
+
+  // Merge contiguous master condenser active bars of the same visual category for fast DOM rendering
+  const masterMerged = [];
+  for (const sl of rawSlices) {
+    if (sl.activeCount === 0) continue;
+    const cat = `${sl.modeKind}_${sl.activeCount >= 2 ? "overlap" : "solo"}`;
+    const prev = masterMerged.length ? masterMerged[masterMerged.length - 1] : null;
+    if (prev && prev.cat === cat && Math.abs(sl.start - prev.end) < 2000) {
+      prev.weightedWatts += sl.estWatts * sl.durMin;
+      prev.end = sl.end;
+      prev.durMin += sl.durMin;
+      prev.maxWatts = Math.max(prev.maxWatts, sl.estWatts);
+      prev.maxActive = Math.max(prev.maxActive, sl.activeCount);
+      prev.maxDelta = Math.max(prev.maxDelta, sl.sumDelta);
+    } else {
+      masterMerged.push({
+        cat,
+        modeKind: sl.modeKind,
+        start: sl.start,
+        end: sl.end,
+        durMin: sl.durMin,
+        weightedWatts: sl.estWatts * sl.durMin,
+        maxWatts: sl.estWatts,
+        maxActive: sl.activeCount,
+        maxDelta: sl.sumDelta
+      });
+    }
+  }
+
+  // Build visual wattage series (exact if <= 1400 slices, else peak-preserving bucketed view)
+  const wattsSeries = [];
+  if (rawSlices.length <= 1400) {
+    for (const sl of rawSlices) {
+      wattsSeries.push({ x: Math.round(sl.start), y: sl.estWatts });
+    }
+    if (rawSlices.length) {
+      const last = rawSlices[rawSlices.length - 1];
+      wattsSeries.push({ x: Math.round(last.end), y: last.estWatts });
+    }
+  } else {
+    const targetBuckets = 1200;
+    const step = (endMs - startMs) / targetBuckets;
+    let sIdx = 0;
+    for (let b = 0; b < targetBuckets; b++) {
+      const b0 = startMs + b * step;
+      const b1 = b0 + step;
+      while (sIdx < rawSlices.length && rawSlices[sIdx].end <= b0) sIdx++;
+      let maxW = 15;
+      let j = sIdx;
+      while (j < rawSlices.length && rawSlices[j].start < b1) {
+        if (rawSlices[j].estWatts > maxW) maxW = rawSlices[j].estWatts;
+        j++;
+      }
+      wattsSeries.push({ x: Math.round(b0), y: maxW });
+    }
+  }
+
+  const dailySummary = Object.values(dailyMap).sort((a, b) => b.date.localeCompare(a.date));
+  return {
+    activeCondenserMin,
+    overlapCondenserMin,
+    totalKwh,
+    peakWatts,
+    wattsSeries,
+    masterMerged,
+    dailySummary
+  };
+}
+
+/** Merge contiguous intervals of the same zone & visual action for lightweight Gantt rendering */
+function mergeVisualZoneGantt(intervals) {
+  const merged = [];
+  for (const seg of intervals) {
+    if (seg.mode === "off" && seg.action === "off") continue;
+    const visualKind = seg.action === "cooling" ? "cooling" : (seg.action === "heating" ? "heating" : "idle");
+    const prev = merged.length ? merged[merged.length - 1] : null;
+    if (prev && prev.visualKind === visualKind && prev.mode === seg.mode && Math.abs(seg.start - prev.end) < 2000) {
+      prev.end = seg.end;
+      prev.durMin += seg.durMin;
+      prev.endTemp = seg.curr ?? prev.endTemp;
+      prev.targ = seg.targ ?? prev.targ;
+    } else {
+      merged.push({
+        visualKind,
+        mode: seg.mode,
+        start: seg.start,
+        end: seg.end,
+        durMin: seg.durMin,
+        startTemp: seg.curr,
+        endTemp: seg.curr,
+        targ: seg.targ
+      });
+    }
+  }
+  return merged;
+}
+
 function renderAll() {
   if (!rawRecords.length || !windowStartMs || !windowEndMs || windowEndMs <= windowStartMs) return;
 
   const datasets = [];
   const allIntervalsByZone = {};
   const mergedCycles = [];
-  let totalCompressorMin = 0;
+  let totalFilteredZoneMin = 0;
   let peakSustainedDelta = 0;
 
   // Build intervals for all 4 zones so whole-condenser wattage reflects true outdoor unit load
   const fullSystemIntervals = {};
   for (const zId of Object.keys(ZONES)) {
-    fullSystemIntervals[zId] = buildZoneIntervals(zId, windowStartMs, windowEndMs);
+    fullSystemIntervals[zId] = buildZoneIntervals(rawRecords, zId, windowStartMs, windowEndMs);
   }
 
   for (const [zId, zMeta] of Object.entries(ZONES)) {
     if (!activeZones.has(zId)) continue;
-    const ambPoints = buildZoneChartSeries(zId, windowStartMs, windowEndMs, "curr");
-    const targPoints = buildZoneChartSeries(zId, windowStartMs, windowEndMs, "targ");
+    const ambPoints = buildZoneChartSeries(rawRecords, zId, windowStartMs, windowEndMs, "curr");
+    const targPoints = buildZoneChartSeries(rawRecords, zId, windowStartMs, windowEndMs, "targ");
 
     datasets.push({
       label: `${zMeta.name} Ambient (°F)`,
@@ -774,7 +1172,7 @@ function renderAll() {
       }
       const isComp = seg.action === "cooling" || seg.action === "heating";
       if (isComp) {
-        totalCompressorMin += seg.durMin;
+        totalFilteredZoneMin += seg.durMin;
         if (currentCycle && currentCycle.action === seg.action && Math.abs(seg.start - currentCycle.end) < 5000) {
           currentCycle.end = seg.end;
           currentCycle.durMin += seg.durMin;
@@ -803,65 +1201,34 @@ function renderAll() {
     if (currentCycle) mergedCycles.push(currentCycle);
   }
 
-  // Compute Outdoor Condenser Master Timeline & Estimated Wattage Series
-  const spanMs = windowEndMs - windowStartMs;
-  const bucketCount = Math.min(1440, Math.max(120, Math.floor(spanMs / 60000)));
-  const bucketStep = spanMs / bucketCount;
-  let activeCondenserMin = 0;
-  let overlapCondenserMin = 0;
-  let totalKwh = 0;
-  let peakWatts = 15;
-  const wattsSeries = [];
-  const masterTrackHtml = [];
-
-  for (let b = 0; b < bucketCount; b++) {
-    const bStart = windowStartMs + b * bucketStep;
-    const bMid = bStart + bucketStep / 2;
-    let activeCount = 0;
-    let idleFanCount = 0;
-    let sumDelta = 0;
-
-    for (const intervals of Object.values(fullSystemIntervals)) {
-      for (const seg of intervals) {
-        if (seg.start <= bMid && seg.end >= bMid) {
-          if (seg.action === "cooling" || seg.action === "heating") {
-            activeCount++;
-            sumDelta += Math.max(0.5, Math.abs(seg.delta || 0.5));
-          } else if (seg.mode !== "off") {
-            idleFanCount++;
-          }
-          break;
-        }
+  // Optional Outdoor Temperature overlay(s)
+  if (showOutdoorOverlay && envRecords.length) {
+    for (const [sId, sMeta] of Object.entries(OUTDOOR_SENSORS)) {
+      const envPts = buildEnvChartSeries(envRecords, sId, windowStartMs, windowEndMs);
+      if (envPts.length) {
+        datasets.push({
+          label: `${sMeta.name} (°F)`,
+          data: envPts,
+          borderColor: sMeta.color,
+          borderDash: sMeta.dash,
+          borderWidth: 1.5,
+          stepped: "after",
+          pointRadius: 0,
+          tension: 0,
+          yAxisID: "y",
+          order: 8
+        });
       }
     }
-
-    // Calculate MXZ-4C36NA3 estimated power draw (Watts) for this time bucket
-    let estWatts = 15 + (idleFanCount * 7);
-    if (activeCount > 0) {
-      estWatts = Math.min(3150, Math.round(420 + (activeCount - 1) * 180 + (sumDelta * 320)));
-    }
-    if (estWatts > peakWatts) peakWatts = estWatts;
-    const bMin = bucketStep / 60000;
-    totalKwh += (estWatts * (bMin / 60)) / 1000;
-    wattsSeries.push({ x: Math.round(bStart), y: estWatts });
-
-    if (activeCount > 0) {
-      activeCondenserMin += bMin;
-      if (activeCount >= 2) overlapCondenserMin += bMin;
-      const leftPct = ((bStart - windowStartMs) / spanMs) * 100;
-      const widthPct = (bucketStep / spanMs) * 100;
-      const bg = activeCount >= 2 ? "#38bdf8" : "#0284c7";
-      masterTrackHtml.push(
-        `<div class="gantt-seg" style="left:${leftPct.toFixed(3)}%;width:${Math.max(0.15, widthPct).toFixed(3)}%;background:${bg}" ` +
-        `onmousemove="showTip(event, 'MXZ-4C36NA3 (~${estWatts} W)', '${new Date(bStart).toLocaleTimeString()} — ${activeCount} zone(s) calling | ΔT sum: ${sumDelta.toFixed(1)}°F')"></div>`
-      );
-    }
   }
+
+  // Exact event-driven sweep-line for outdoor condenser energy, overlap, daily summary & Gantt
+  const sweep = computeSystemSweep(fullSystemIntervals, windowStartMs, windowEndMs);
 
   if (showWattsOverlay) {
     datasets.push({
       label: "Est. Condenser Power (W)",
-      data: wattsSeries,
+      data: sweep.wattsSeries,
       borderColor: "rgba(244, 63, 94, 0.85)",
       backgroundColor: "rgba(244, 63, 94, 0.14)",
       borderWidth: 1.6,
@@ -874,7 +1241,7 @@ function renderAll() {
     });
   }
 
-  // Render Temperature + Wattage Chart
+  // Render Temperature + Outdoor + Wattage Chart
   const ctx = document.getElementById("tempChart").getContext("2d");
   if (tempChartInstance) tempChartInstance.destroy();
   tempChartInstance = new Chart(ctx, {
@@ -883,6 +1250,7 @@ function renderAll() {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      animation: false,
       interaction: { mode: "nearest", axis: "x", intersect: false },
       scales: {
         x: {
@@ -904,7 +1272,7 @@ function renderAll() {
           position: "right",
           display: showWattsOverlay,
           min: 0,
-          suggestedMax: Math.max(1500, Math.ceil(peakWatts / 500) * 500),
+          suggestedMax: Math.max(1500, Math.ceil(sweep.peakWatts / 500) * 500),
           grid: { drawOnChartArea: false },
           ticks: { color: "#fb7185", callback: v => v + " W" },
           title: { display: true, text: "Est. Power (W)", color: "#fb7185", font: { size: 11 } }
@@ -921,80 +1289,74 @@ function renderAll() {
     }
   });
 
-  // Render Gantt Bars & Update KPI Cards
-  renderGanttAndKPIs(
-    allIntervalsByZone,
-    mergedCycles,
-    totalCompressorMin,
-    peakSustainedDelta,
-    masterTrackHtml,
-    activeCondenserMin,
-    overlapCondenserMin,
-    totalKwh,
-    peakWatts
-  );
+  renderGanttAndKPIs(allIntervalsByZone, mergedCycles, totalFilteredZoneMin, peakSustainedDelta, sweep);
 }
 
-function renderGanttAndKPIs(
-  allIntervalsByZone,
-  mergedCycles,
-  totalCompressorMin,
-  peakSustainedDelta,
-  masterTrackHtml,
-  activeCondenserMin,
-  overlapCondenserMin,
-  totalKwh,
-  peakWatts
-) {
+function renderGanttAndKPIs(allIntervalsByZone, mergedCycles, totalFilteredZoneMin, peakSustainedDelta, sweep) {
   const container = document.getElementById("ganttContainer");
   container.innerHTML = "";
   const spanMs = windowEndMs - windowStartMs;
+  const rate = Math.max(0, Number(document.getElementById("rateInput")?.value) || 0.28);
 
-  // Insert Master Outdoor Condenser Row
+  // Master Outdoor Condenser Row (merged by heating/cooling + solo/overlap)
+  const masterTrackHtml = sweep.masterMerged.map(seg => {
+    const leftPct = ((seg.start - windowStartMs) / spanMs) * 100;
+    const widthPct = ((seg.end - seg.start) / spanMs) * 100;
+    const avgWatts = Math.round(seg.weightedWatts / Math.max(0.001, seg.durMin));
+    let bg = "var(--cool-active)";
+    let modeText = "COOLING";
+    if (seg.modeKind === "heat") {
+      bg = seg.maxActive >= 2 ? "var(--heat-overlap)" : "var(--heat-active)";
+      modeText = "HEATING";
+    } else if (seg.maxActive >= 2) {
+      bg = "var(--cool-overlap)";
+      modeText = "2+ ZONES COOLING";
+    }
+    const timeRange = `${new Date(seg.start).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} → ${new Date(seg.end).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    const title = `MXZ-4C36NA3 ${modeText} (${seg.durMin.toFixed(1)} min)`;
+    const sub = `${timeRange} | Avg ~${avgWatts} W (Peak ~${seg.maxWatts} W) · Max ${seg.maxActive} zone(s)`;
+    return `<div class="gantt-seg" style="left:${leftPct.toFixed(3)}%;width:${Math.max(0.18, widthPct).toFixed(3)}%;background:${bg}" data-tip-title="${escapeAttr(title)}" data-tip-sub="${escapeAttr(sub)}"></div>`;
+  }).join("");
+
   const masterRow = document.createElement("div");
   masterRow.className = "gantt-row";
   masterRow.innerHTML = `
     <div class="gantt-label" style="color:#38bdf8">MXZ-4C36NA3 (Out)</div>
-    <div class="gantt-track" onmouseleave="hideTip()">${masterTrackHtml.join("")}</div>
-    <div class="gantt-stat">${formatMins(activeCondenserMin)}</div>
+    <div class="gantt-track">${masterTrackHtml}</div>
+    <div class="gantt-stat">${formatMins(sweep.activeCondenserMin)}</div>
   `;
   container.appendChild(masterRow);
 
-  // Insert Individual Zone Rows
+  // Individual Zone Rows (merged by visual state for fast 30d/90d DOM performance)
   for (const [zId, zMeta] of Object.entries(ZONES)) {
     if (!activeZones.has(zId)) continue;
-    const intervals = allIntervalsByZone[zId] || [];
+    const mergedSegs = mergeVisualZoneGantt(allIntervalsByZone[zId] || []);
     let zoneCompMin = 0;
-    const segHtml = [];
 
-    for (const seg of intervals) {
-      if (seg.mode === "off" && seg.action === "off") continue;
+    const segHtml = mergedSegs.map(seg => {
       const leftPct = ((seg.start - windowStartMs) / spanMs) * 100;
       const widthPct = ((seg.end - seg.start) / spanMs) * 100;
       let bg = "var(--idle-mode)";
-      let label = `Mode: ${seg.mode.toUpperCase()} (Idle / Thermo-Off)`;
-      if (seg.action === "cooling") {
+      let label = `Mode: ${seg.mode.toUpperCase()} (Idle / Thermo-Off · ${seg.durMin.toFixed(1)} min)`;
+      if (seg.visualKind === "cooling") {
         bg = "var(--cool-active)";
         zoneCompMin += seg.durMin;
-        label = `COMPRESSOR COOLING (${seg.durMin.toFixed(1)} min)`;
-      } else if (seg.action === "heating") {
+        label = `COOLING (${seg.durMin.toFixed(1)} min)`;
+      } else if (seg.visualKind === "heating") {
         bg = "var(--heat-active)";
         zoneCompMin += seg.durMin;
-        label = `COMPRESSOR HEATING (${seg.durMin.toFixed(1)} min)`;
+        label = `HEATING (${seg.durMin.toFixed(1)} min)`;
       }
-      const timeRange = `${new Date(seg.start).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'})} → ${new Date(seg.end).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'})}`;
-      const tempInfo = `Ambient: ${seg.curr ?? '--'}°F | Setpoint: ${seg.targ ?? '--'}°F`;
-      segHtml.push(
-        `<div class="gantt-seg" style="left:${leftPct.toFixed(3)}%;width:${Math.max(0.18, widthPct).toFixed(3)}%;background:${bg}" ` +
-        `onmousemove="showTip(event, '${zMeta.name} — ${label}', '${timeRange}<br>${tempInfo}')"></div>`
-      );
-    }
+      const timeRange = `${new Date(seg.start).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })} → ${new Date(seg.end).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+      const tempInfo = `Temp: ${seg.startTemp ?? "--"}°F → ${seg.endTemp ?? "--"}°F | Setpoint: ${seg.targ ?? "--"}°F`;
+      return `<div class="gantt-seg" style="left:${leftPct.toFixed(3)}%;width:${Math.max(0.18, widthPct).toFixed(3)}%;background:${bg}" data-tip-title="${escapeAttr(zMeta.name + " — " + label)}" data-tip-sub="${escapeAttr(timeRange + " | " + tempInfo)}"></div>`;
+    }).join("");
 
     const row = document.createElement("div");
     row.className = "gantt-row";
     row.innerHTML = `
       <div class="gantt-label"><span style="color:${zMeta.color}">●</span> ${zMeta.name}</div>
-      <div class="gantt-track" onmouseleave="hideTip()">${segHtml.join("")}</div>
+      <div class="gantt-track">${segHtml}</div>
       <div class="gantt-stat">${formatMins(zoneCompMin)}</div>
     `;
     container.appendChild(row);
@@ -1002,18 +1364,38 @@ function renderGanttAndKPIs(
 
   // Update KPI Cards
   const cycleCount = mergedCycles.length;
-  const meanCycle = cycleCount > 0 ? (totalCompressorMin / cycleCount).toFixed(1) : "0.0";
+  const meanCycle = cycleCount > 0 ? (totalFilteredZoneMin / cycleCount).toFixed(1) : "0.0";
   const shortCycles = mergedCycles.filter(c => c.durMin < 5.0).length;
-  const overlapPct = activeCondenserMin > 0 ? Math.round((overlapCondenserMin / activeCondenserMin) * 100) : 0;
+  const overlapPct = sweep.activeCondenserMin > 0
+    ? Math.round((sweep.overlapCondenserMin / sweep.activeCondenserMin) * 100)
+    : 0;
+  const estCost = sweep.totalKwh * rate;
 
-  document.getElementById("kpiRuntime").textContent = formatMins(totalCompressorMin);
-  document.getElementById("kpiRuntimeSub").textContent = `Outdoor unit active: ${formatMins(activeCondenserMin)}`;
+  document.getElementById("kpiRuntime").textContent = formatMins(sweep.activeCondenserMin);
+  document.getElementById("kpiRuntimeSub").textContent = `Selected zone-sum: ${formatMins(totalFilteredZoneMin)}`;
   document.getElementById("kpiCycles").textContent = `${cycleCount} cycles · ${meanCycle}m avg`;
-  document.getElementById("kpiCyclesSub").textContent = `${shortCycles} cycle(s) under 5.0 min`;
+  document.getElementById("kpiCyclesSub").textContent = `${shortCycles} short cycle(s) under 5.0 min (selected zones)`;
   document.getElementById("kpiOverlap").textContent = `${overlapPct}% multi-zone`;
-  document.getElementById("kpiOverlapSub").textContent = `${formatMins(overlapCondenserMin)} with 2+ zones synced`;
-  document.getElementById("kpiDelta").textContent = `~${totalKwh.toFixed(2)} kWh`;
-  document.getElementById("kpiDeltaSub").textContent = `Peak: ~${peakWatts} W | Max ΔT: ${peakSustainedDelta.toFixed(1)}°F`;
+  document.getElementById("kpiOverlapSub").textContent = `${formatMins(sweep.overlapCondenserMin)} with 2+ zones active together`;
+  document.getElementById("kpiDelta").textContent = `~${sweep.totalKwh.toFixed(2)} kWh (~$${estCost.toFixed(2)})`;
+  document.getElementById("kpiDeltaSub").textContent = `Peak: ~${sweep.peakWatts} W | Max ΔT: ${peakSustainedDelta.toFixed(1)}°F @ $${rate.toFixed(2)}/kWh`;
+
+  // Populate Daily Energy & Cost Summary Table
+  const dailyBody = document.getElementById("dailyTableBody");
+  dailyBody.innerHTML = sweep.dailySummary.map(d => {
+    const dayOverlap = d.activeMin > 0 ? Math.round((d.overlapMin / d.activeMin) * 100) : 0;
+    const dayCost = d.kwh * rate;
+    return `
+      <tr>
+        <td><strong>${d.date}</strong></td>
+        <td>${formatMins(d.activeMin)}</td>
+        <td>${dayOverlap}%</td>
+        <td>~${d.peakWatts} W</td>
+        <td><strong>${d.kwh.toFixed(2)}</strong></td>
+        <td>$${dayCost.toFixed(2)}</td>
+      </tr>
+    `;
+  }).join("") || `<tr><td colspan="6" style="color:var(--muted);text-align:center;">No telemetry in selected window.</td></tr>`;
 
   // Populate Cycle Log Table
   const tbody = document.getElementById("cycleTableBody");
@@ -1024,9 +1406,9 @@ function renderGanttAndKPIs(
       <td>${c.action.toUpperCase()}</td>
       <td>${new Date(c.start).toLocaleString()}</td>
       <td>${new Date(c.end).toLocaleTimeString()}</td>
-      <td><strong>${c.durMin.toFixed(1)} min</strong></td>
-      <td>${c.startTemp ?? '--'}°F &rarr; ${c.endTemp ?? '--'}°F</td>
-      <td>${c.targ ?? '--'}°F</td>
+      <td class="${c.durMin < 5.0 ? "badge-warn" : ""}"><strong>${c.durMin.toFixed(1)} min</strong></td>
+      <td>${c.startTemp ?? "--"}°F &rarr; ${c.endTemp ?? "--"}°F</td>
+      <td>${c.targ ?? "--"}°F</td>
     </tr>
   `).join("") || `<tr><td colspan="7" style="color:var(--muted);text-align:center;">No active compressor cycles in selected window.</td></tr>`;
 }
@@ -1038,18 +1420,46 @@ function formatMins(m) {
   return `${h}h ${rem}m`;
 }
 
-function showTip(evt, title, sub) {
-  const el = document.getElementById("tooltip");
-  el.style.display = "block";
-  el.style.left = Math.min(window.innerWidth - 260, evt.clientX + 14) + "px";
-  el.style.top = (evt.clientY - 56) + "px";
-  el.innerHTML = `<strong>${title}</strong><br><span style="color:#cbd5e1">${sub}</span>`;
-}
-function hideTip() {
-  document.getElementById("tooltip").style.display = "none";
+// Delegated tooltip handling for Gantt segments (viewport-clamped, zero inline JS escaping risk)
+function setupGanttTooltips() {
+  const container = document.getElementById("ganttContainer");
+  const tip = document.getElementById("tooltip");
+  if (!container || !tip) return;
+
+  container.addEventListener("mousemove", evt => {
+    const seg = evt.target.closest(".gantt-seg");
+    if (!seg) {
+      tip.style.display = "none";
+      return;
+    }
+    const title = seg.getAttribute("data-tip-title") || "";
+    const sub = seg.getAttribute("data-tip-sub") || "";
+    tip.innerHTML = "";
+    const strong = document.createElement("strong");
+    strong.textContent = title;
+    const br = document.createElement("br");
+    const span = document.createElement("span");
+    span.style.color = "#cbd5e1";
+    span.textContent = sub;
+    tip.append(strong, br, span);
+    tip.style.display = "block";
+    const left = Math.max(8, Math.min(window.innerWidth - tip.offsetWidth - 12, evt.clientX + 14));
+    const top = Math.max(8, Math.min(window.innerHeight - tip.offsetHeight - 12, evt.clientY - tip.offsetHeight - 12));
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+  });
+
+  container.addEventListener("mouseleave", () => {
+    tip.style.display = "none";
+  });
 }
 
-window.addEventListener("DOMContentLoaded", autoLoadArchives);
+if (typeof window !== "undefined") {
+  window.addEventListener("DOMContentLoaded", () => {
+    setupGanttTooltips();
+    autoLoadArchives();
+  });
+}
 </script>
 </body>
 </html>

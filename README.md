@@ -6,11 +6,21 @@ Local-first Home Assistant automation package and telemetry dashboard for a 4-zo
 
 | Repo Path | Home Assistant / Target Path | Purpose |
 | :--- | :--- | :--- |
-| `packages/thermal_glide.yaml` | `/config/packages/thermal_glide.yaml` | Full HA package: helpers, modulation-delta template sensors, `history_stats`, closed-loop glide/batching/pre-heat automations, and telemetry exporters |
-| `scripts/` | `/config/scripts/` | Standalone Python scripts (planned destination for extracted telemetry exporter & backfill tooling) |
-| `www/glide_auditor.html` | `/config/www/glide_auditor.html` (served at `/local/glide_auditor.html`) | Multi-zone telemetry chart, compressor Gantt timeline, cycle table, and proxy wattage auditor (`v2.2`) |
+| `packages/thermal_glide.yaml` | `/config/packages/thermal_glide.yaml` | Full HA package: helpers, modulation-delta template sensors, `history_stats`, closed-loop glide/batching/pre-heat automations, and `shell_command` hooks |
+| `scripts/export_hvac_telemetry.py` | `/config/scripts/export_hvac_telemetry.py` | Standalone Python archiver (`export` & `backfill` modes) with NAS mount & monotonic row-count guards, atomic writes, incremental monthly JSONs, UTC epoch DST protection, and outdoor sensor archival |
+| `www/glide_auditor.html` | `/config/www/glide_auditor.html` (served at `/local/glide_auditor.html`) | Multi-zone telemetry chart, outdoor temp overlay, merged compressor Gantt timeline, exact sweep-line power/kWh engine, cycle table, and daily LADWP R-1A cost summary (`v2.3`) |
 | `docs/` | *(Repo documentation only)* | Hardware constraints (`CN105` / `MXZ-4C36NA3`), architecture notes, and calibration references |
 | `_Archive/` | *(Historical snapshots)* | Original handoff changelog and baseline uploads preserved untouched for reference |
+
+## Deploying to Home Assistant
+
+1. Copy the three active files to your Home Assistant config directory:
+   * `packages/thermal_glide.yaml` → `/config/packages/thermal_glide.yaml`
+   * `scripts/export_hvac_telemetry.py` → `/config/scripts/export_hvac_telemetry.py`
+   * `www/glide_auditor.html` → `/config/www/glide_auditor.html`
+2. Reload configuration: **Developer Tools → YAML → Reload All YAML Configuration** (or restart Home Assistant if adding `/config/scripts/` for the first time).
+3. Run **Developer Tools → Actions → `shell_command.export_raw_hvac_sqlite`** once to transparently migrate `hvac_archive.db` (`ts_utc` + `environment` table) and generate the updated `/config/www/hvac_logs/latest_archive.json`.
+4. Hard-refresh `/local/glide_auditor.html` to load `v2.3`.
 
 ## Hardware & Entity Map
 

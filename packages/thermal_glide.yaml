@@ -8,235 +8,13 @@ shell_command:
     fi'
 
   append_hvac_summary_csv: >-
-    /bin/sh -c 'echo "{{ states("sensor.date") }},{{ states("input_datetime.thermal_glide_start")[0:5] }},{{ states("input_number.lr_7pm_snapshot") }},{{ (states("input_number.lr_7pm_snapshot") | float(76) - 76.0) | round(1) }},{{ states("input_number.mb_10pm_snapshot") }},{{ states("input_number.mb_445am_snapshot") }},{{ (69.0 - (states("input_number.mb_445am_snapshot") | float(69))) | round(1) }},{{ states("sensor.lr_cooling_hours_today") }},{{ states("sensor.office_cooling_hours_today") }},{{ states("sensor.b2_cooling_hours_today") }},{{ states("sensor.mb_cooling_hours_today") }},{{ states("sensor.mb_heating_hours_today") }},{{ states("input_number.daily_max_cool_delta_t") }},{{ states("input_number.daily_max_heat_delta_t") }}" >> /media/HomeAssistant/Logs/daily_glide_summary.csv'
+    /bin/sh -c 'echo "{{ (now() - timedelta(days=1)).strftime("%Y-%m-%d") }},{{ states("input_datetime.thermal_glide_start")[0:5] }},{{ states("input_number.lr_7pm_snapshot") }},{{ (states("input_number.lr_7pm_snapshot") | float(76) - 76.0) | round(1) }},{{ states("input_number.mb_10pm_snapshot") }},{{ states("input_number.mb_445am_snapshot") }},{{ (69.0 - (states("input_number.mb_445am_snapshot") | float(69))) | round(1) }},{{ states("sensor.lr_cooling_hours_today") }},{{ states("sensor.office_cooling_hours_today") }},{{ states("sensor.b2_cooling_hours_today") }},{{ states("sensor.mb_cooling_hours_today") }},{{ states("sensor.mb_heating_hours_today") }},{{ states("input_number.daily_max_cool_delta_t") }},{{ states("input_number.daily_max_heat_delta_t") }}" >> /media/HomeAssistant/Logs/daily_glide_summary.csv'
 
-  export_raw_hvac_sqlite: |
-    python3 -c '
-    import sqlite3, csv, json, os, shutil
-    from datetime import datetime
-    nas_dir = "/media/HomeAssistant/Logs"
-    www_dir = "/config/www/hvac_logs"
-    tmp_db = "/tmp/hvac_archive_work.db"
-    nas_db = os.path.join(nas_dir, "hvac_archive.db")
-    os.makedirs(nas_dir, exist_ok=True)
-    if os.path.islink(www_dir):
-        os.unlink(www_dir)
-    os.makedirs(www_dir, exist_ok=True)
-    if os.path.exists(tmp_db):
-        os.remove(tmp_db)
-    if os.path.exists(nas_db) and os.path.getsize(nas_db) > 0:
-        try:
-            shutil.copyfile(nas_db, tmp_db)
-        except Exception:
-            pass
-    ha_con = sqlite3.connect("file:/config/home-assistant_v2.db?mode=ro", uri=True, timeout=30)
-    cur = ha_con.execute("""
-      SELECT
-        datetime(s.last_updated_ts, "unixepoch", "localtime") AS timestamp,
-        sm.entity_id AS zone,
-        s.state AS hvac_mode,
-        COALESCE(json_extract(sa.shared_attrs, "$.hvac_action"), "off") AS hvac_action,
-        CAST(json_extract(sa.shared_attrs, "$.current_temperature") AS FLOAT) AS current_temp,
-        CAST(json_extract(sa.shared_attrs, "$.temperature") AS FLOAT) AS target_temp,
-        CASE
-          WHEN s.state = "cool" THEN ROUND(MAX(0, CAST(json_extract(sa.shared_attrs, "$.current_temperature") AS FLOAT) - CAST(json_extract(sa.shared_attrs, "$.temperature") AS FLOAT)), 2)
-          WHEN s.state = "heat" THEN ROUND(-1.0 * MAX(0, CAST(json_extract(sa.shared_attrs, "$.temperature") AS FLOAT) - CAST(json_extract(sa.shared_attrs, "$.current_temperature") AS FLOAT)), 2)
-          ELSE 0.0
-        END AS signed_delta_t
-      FROM states s
-      INNER JOIN states_meta sm ON s.metadata_id = sm.metadata_id
-      LEFT JOIN state_attributes sa ON s.attributes_id = sa.attributes_id
-      WHERE sm.entity_id IN (
-        "climate.living_room",
-        "climate.office_mitp_heat_pump_2_climate",
-        "climate.bedroom_2_mitp_heat_pump_3_climate",
-        "climate.bedroom_mitp_heat_pump_1_climate"
-      )
-        AND s.last_updated_ts >= (strftime("%s", "now") - 259200)
-        AND json_extract(sa.shared_attrs, "$.current_temperature") IS NOT NULL
-      ORDER BY s.last_updated_ts ASC
-    """)
-    rows = cur.fetchall()
-    cols = [d[0] for d in cur.description]
-    ha_con.close()
-    cutoff_24h = datetime.fromtimestamp(datetime.now().timestamp() - 86400).strftime("%Y-%m-%d %H:%M:%S")
-    csv_path = os.path.join(nas_dir, datetime.now().strftime("raw_hvac_%Y_%m_%d.csv"))
-    with open(csv_path, "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(cols)
-        w.writerows([r for r in rows if r[0] >= cutoff_24h])
-    arch_con = sqlite3.connect(tmp_db, timeout=30)
-    arch_con.execute("""
-      CREATE TABLE IF NOT EXISTS telemetry (
-        timestamp TEXT,
-        zone TEXT,
-        hvac_mode TEXT,
-        hvac_action TEXT,
-        current_temp REAL,
-        target_temp REAL,
-        signed_delta_t REAL,
-        PRIMARY KEY (timestamp, zone)
-      )
-    """)
-    arch_con.execute("CREATE INDEX IF NOT EXISTS idx_ts ON telemetry(timestamp)")
-    arch_con.executemany("INSERT OR REPLACE INTO telemetry VALUES (?,?,?,?,?,?,?)", rows)
-    arch_con.commit()
-    months = [r[0] for r in arch_con.execute("SELECT DISTINCT substr(timestamp, 1, 7) FROM telemetry ORDER BY 1").fetchall() if r[0]]
-    for ym in months:
-        m_rows = arch_con.execute(
-            "SELECT timestamp, zone, hvac_mode, hvac_action, current_temp, target_temp, signed_delta_t FROM telemetry WHERE substr(timestamp, 1, 7) = ? ORDER BY timestamp ASC",
-            (ym,)
-        ).fetchall()
-        fname = ym.replace("-", "_") + ".json"
-        payload = dict([("month", ym), ("columns", cols), ("rows", m_rows)])
-        with open(os.path.join(nas_dir, fname), "w") as jf:
-            json.dump(payload, jf, separators=(",", ":"))
-    cutoff_90d = datetime.fromtimestamp(datetime.now().timestamp() - 7776000).strftime("%Y-%m-%d %H:%M:%S")
-    recent_rows = arch_con.execute(
-        "SELECT timestamp, zone, hvac_mode, hvac_action, current_temp, target_temp, signed_delta_t FROM telemetry WHERE timestamp >= ? ORDER BY timestamp ASC",
-        (cutoff_90d,)
-    ).fetchall()
-    latest_payload = dict([
-        ("updated_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
-        ("columns", cols),
-        ("rows", recent_rows)
-    ])
-    with open(os.path.join(www_dir, "latest_archive.json"), "w") as lf:
-        json.dump(latest_payload, lf, separators=(",", ":"))
-    arch_con.close()
-    shutil.copyfile(tmp_db, nas_db)
-    os.remove(tmp_db)
-    '
+  export_raw_hvac_sqlite: >-
+    python3 /config/scripts/export_hvac_telemetry.py export
 
-  backfill_hvac_csv_to_db: |
-    python3 -c '
-    import sqlite3, csv, json, os, glob, shutil
-    from datetime import datetime
-    nas_dir = "/media/HomeAssistant/Logs"
-    www_link = "/config/www/hvac_logs"
-    tmp_db = "/tmp/hvac_archive_work.db"
-    nas_db = os.path.join(nas_dir, "hvac_archive.db")
-    os.makedirs(nas_dir, exist_ok=True)
-    os.makedirs("/config/www", exist_ok=True)
-    if os.path.exists(www_link) and not os.path.islink(www_link):
-        shutil.rmtree(www_link)
-    if not os.path.lexists(www_link):
-        os.symlink(nas_dir, www_link)
-    if os.path.exists(tmp_db):
-        os.remove(tmp_db)
-    if os.path.exists(nas_db) and os.path.getsize(nas_db) > 0:
-        try:
-            shutil.copyfile(nas_db, tmp_db)
-        except Exception:
-            pass
-    zone_remap = dict([
-        ("climate.living_room", "climate.living_room"),
-        ("climate.office", "climate.office_mitp_heat_pump_2_climate"),
-        ("climate.office_mitp_heat_pump_2_climate", "climate.office_mitp_heat_pump_2_climate"),
-        ("climate.bedroom_2", "climate.bedroom_2_mitp_heat_pump_3_climate"),
-        ("climate.bedroom_2_mitp_heat_pump_3_climate", "climate.bedroom_2_mitp_heat_pump_3_climate"),
-        ("climate.master_bedroom", "climate.bedroom_mitp_heat_pump_1_climate"),
-        ("climate.bedroom_mitp_heat_pump_1_climate", "climate.bedroom_mitp_heat_pump_1_climate")
-    ])
-    arch_con = sqlite3.connect(tmp_db, timeout=30)
-    arch_con.execute("""
-      CREATE TABLE IF NOT EXISTS telemetry (
-        timestamp TEXT,
-        zone TEXT,
-        hvac_mode TEXT,
-        hvac_action TEXT,
-        current_temp REAL,
-        target_temp REAL,
-        signed_delta_t REAL,
-        PRIMARY KEY (timestamp, zone)
-      )
-    """)
-    arch_con.execute("CREATE INDEX IF NOT EXISTS idx_ts ON telemetry(timestamp)")
-    csv_rows = []
-    for csv_file in sorted(glob.glob(os.path.join(nas_dir, "raw_hvac_*.csv"))):
-        try:
-            with open(csv_file, "r", newline="") as f:
-                reader = csv.DictReader(f)
-                for r in reader:
-                    ts = (r.get("timestamp") or "").strip()
-                    z_raw = (r.get("zone") or "").strip()
-                    zone = zone_remap.get(z_raw)
-                    if not ts or not zone:
-                        continue
-                    mode = (r.get("hvac_mode") or "off").strip()
-                    action = (r.get("hvac_action") or "off").strip() or "off"
-                    try:
-                        curr = float(r["current_temp"]) if r.get("current_temp") not in (None, "") else None
-                    except ValueError:
-                        curr = None
-                    if curr is None:
-                        continue
-                    try:
-                        targ = float(r["target_temp"]) if r.get("target_temp") not in (None, "") else None
-                    except ValueError:
-                        targ = None
-                    try:
-                        delta = float(r["signed_delta_t"]) if r.get("signed_delta_t") not in (None, "") else 0.0
-                    except ValueError:
-                        delta = 0.0
-                    csv_rows.append((ts, zone, mode, action, curr, targ, delta))
-        except Exception:
-            pass
-    if csv_rows:
-        arch_con.executemany("INSERT OR REPLACE INTO telemetry VALUES (?,?,?,?,?,?,?)", csv_rows)
-    try:
-        ha_con = sqlite3.connect("file:/config/home-assistant_v2.db?mode=ro", uri=True, timeout=30)
-        cur = ha_con.execute("""
-          SELECT
-            datetime(s.last_updated_ts, "unixepoch", "localtime") AS timestamp,
-            sm.entity_id AS zone,
-            s.state AS hvac_mode,
-            COALESCE(json_extract(sa.shared_attrs, "$.hvac_action"), "off") AS hvac_action,
-            CAST(json_extract(sa.shared_attrs, "$.current_temperature") AS FLOAT) AS current_temp,
-            CAST(json_extract(sa.shared_attrs, "$.temperature") AS FLOAT) AS target_temp,
-            CASE
-              WHEN s.state = "cool" THEN ROUND(MAX(0, CAST(json_extract(sa.shared_attrs, "$.current_temperature") AS FLOAT) - CAST(json_extract(sa.shared_attrs, "$.temperature") AS FLOAT)), 2)
-              WHEN s.state = "heat" THEN ROUND(-1.0 * MAX(0, CAST(json_extract(sa.shared_attrs, "$.temperature") AS FLOAT) - CAST(json_extract(sa.shared_attrs, "$.current_temperature") AS FLOAT)), 2)
-              ELSE 0.0
-            END AS signed_delta_t
-          FROM states s
-          INNER JOIN states_meta sm ON s.metadata_id = sm.metadata_id
-          LEFT JOIN state_attributes sa ON s.attributes_id = sa.attributes_id
-          WHERE sm.entity_id IN (
-            "climate.living_room",
-            "climate.office_mitp_heat_pump_2_climate",
-            "climate.bedroom_2_mitp_heat_pump_3_climate",
-            "climate.bedroom_mitp_heat_pump_1_climate"
-          )
-            AND json_extract(sa.shared_attrs, "$.current_temperature") IS NOT NULL
-          ORDER BY s.last_updated_ts ASC
-        """)
-        arch_con.executemany("INSERT OR REPLACE INTO telemetry VALUES (?,?,?,?,?,?,?)", cur.fetchall())
-        ha_con.close()
-    except Exception:
-        pass
-    arch_con.commit()
-    cols = ["timestamp", "zone", "hvac_mode", "hvac_action", "current_temp", "target_temp", "signed_delta_t"]
-    months = [r[0] for r in arch_con.execute("SELECT DISTINCT substr(timestamp, 1, 7) FROM telemetry ORDER BY 1").fetchall() if r[0]]
-    for ym in months:
-        m_rows = arch_con.execute(
-            "SELECT timestamp, zone, hvac_mode, hvac_action, current_temp, target_temp, signed_delta_t FROM telemetry WHERE substr(timestamp, 1, 7) = ? ORDER BY timestamp ASC",
-            (ym,)
-        ).fetchall()
-        fname = ym.replace("-", "_") + ".json"
-        payload = dict([("month", ym), ("columns", cols), ("rows", m_rows)])
-        with open(os.path.join(nas_dir, fname), "w") as jf:
-            json.dump(payload, jf, separators=(",", ":"))
-    manifest = dict([
-        ("updated_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
-        ("months", [ym.replace("-", "_") for ym in months])
-    ])
-    with open(os.path.join(nas_dir, "manifest.json"), "w") as mf:
-        json.dump(manifest, mf)
-    arch_con.close()
-    shutil.copyfile(tmp_db, nas_db)
-    os.remove(tmp_db)
-    '
+  backfill_hvac_csv_to_db: >-
+    python3 /config/scripts/export_hvac_telemetry.py backfill
 
 # ==============================================================================
 # 2. HELPERS: SELF-TUNING KICKOFF TIME & DAILY SNAPSHOT TRACKERS
@@ -613,6 +391,12 @@ automation:
       - condition: template
         value_template: >
           {{ now() >= today_at('20:30:00') or now() < today_at('02:00:00') }}
+      # MXZ multi-zone mode-conflict guard: never command cool if any other head is heating
+      - condition: template
+        value_template: >
+          {{ not is_state('climate.living_room', 'heat') and
+             not is_state('climate.office_mitp_heat_pump_2_climate', 'heat') and
+             not is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'heat') }}
     action:
       - variables:
           mb_curr: "{{ state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') | float(76) }}"
@@ -870,6 +654,9 @@ automation:
               - condition: state
                 entity_id: input_boolean.glide_reached_76_early
                 state: "on"
+              # Do not push kickoff later if LR coasted off and warmed back up to >= 77.5°F by 7 PM
+              - condition: template
+                value_template: "{{ lr_temp < 77.5 }}"
             sequence:
               - action: input_datetime.set_datetime
                 target:
@@ -937,78 +724,84 @@ automation:
                   value: "{{ states('sensor.max_active_heating_modulation_delta') | float(0) }}"
 
   # ----------------------------------------------------------------------------
-  # 5. 2:00 AM HARD SHUTOFF, OFF-HOURS WATCHDOG & SYNOLOGY CSV ARCHIVER
+  # 5A. 2:00 AM HARD SHUTOFF, DAILY SUMMARY CSV & SYNOLOGY SQLITE ARCHIVER
+  #     (Logs CSV at 02:02 AM, safely BEFORE the 02:05 AM history_stats reset)
   # ----------------------------------------------------------------------------
   - id: hvac_2am_hard_shutoff_and_archive
-    alias: "HVAC - 5. 2:00 AM Hard Shutoff, Coast Watchdog & Synology CSV Export"
+    alias: "HVAC - 5A. 2:00 AM Hard Shutoff, Daily Summary CSV & SQLite Archive"
     mode: single
     trigger:
       - platform: time
         id: scheduled_2am
         at: "02:00:00"
+    action:
+      - action: climate.turn_off
+        target:
+          entity_id:
+            - climate.living_room
+            - climate.office_mitp_heat_pump_2_climate
+            - climate.bedroom_2_mitp_heat_pump_3_climate
+            - climate.bedroom_mitp_heat_pump_1_climate
+      # Wait 2m for final state transitions to settle; log summary BEFORE 02:05:00 history_stats rollover
+      - delay: "00:02:00"
+      - action: shell_command.init_hvac_summary_csv
+      - delay: "00:00:02"
+      - action: shell_command.append_hvac_summary_csv
+      - delay: "00:00:05"
+      - action: input_number.set_value
+        target:
+          entity_id:
+            - input_number.daily_max_cool_delta_t
+            - input_number.daily_max_heat_delta_t
+        data:
+          value: 0
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.glide_reached_76_early
+      # Wait until 02:05:07 before exporting SQLite/JSON archive
+      - delay: "00:03:00"
+      - action: shell_command.export_raw_hvac_sqlite
+
+  # ----------------------------------------------------------------------------
+  # 5B. OFF-HOURS COAST WATCHDOG (Separated so it can never block 02:00 AM job)
+  # ----------------------------------------------------------------------------
+  - id: hvac_off_hours_coast_watchdog
+    alias: "HVAC - 5B. Off-Hours Coast Watchdog"
+    mode: single
+    trigger:
       - platform: homeassistant
-        id: coast_watchdog
         event: start
       - platform: time_pattern
-        id: coast_watchdog
         minutes: "/15"
+    condition:
+      - condition: template
+        value_template: >
+          {% set start_t = today_at(states('input_datetime.thermal_glide_start')) %}
+          {{ now() >= today_at('02:01:00') and now() < start_t }}
     action:
-      - choose:
-          - conditions:
-              - condition: trigger
-                id: scheduled_2am
-            sequence:
-              - action: climate.turn_off
-                target:
-                  entity_id:
-                    - climate.living_room
-                    - climate.office_mitp_heat_pump_2_climate
-                    - climate.bedroom_2_mitp_heat_pump_3_climate
-                    - climate.bedroom_mitp_heat_pump_1_climate
-              - delay: "00:05:00"
-              - action: shell_command.init_hvac_summary_csv
-              - delay: "00:00:02"
-              - action: shell_command.append_hvac_summary_csv
-              - delay: "00:00:05"
-              - action: input_number.set_value
-                target:
-                  entity_id:
-                    - input_number.daily_max_cool_delta_t
-                    - input_number.daily_max_heat_delta_t
-                data:
-                  value: 0
-              - delay: "00:05:00"
-              - action: shell_command.export_raw_hvac_sqlite
-
-          - conditions:
-              - condition: trigger
-                id: coast_watchdog
-              - condition: template
-                value_template: >
-                  {% set start_t = today_at(states('input_datetime.thermal_glide_start')) %}
-                  {{ now() >= today_at('02:00:00') and now() < start_t }}
-            sequence:
-              - action: climate.turn_off
-                target:
-                  entity_id:
-                    - climate.living_room
-                    - climate.office_mitp_heat_pump_2_climate
-                    - climate.bedroom_2_mitp_heat_pump_3_climate
-              - if:
-                  - condition: template
-                    value_template: >
-                      {{ not (now() >= today_at('03:45:00') and now() < today_at('04:45:00') and is_state('climate.bedroom_mitp_heat_pump_1_climate', 'heat')) }}
-                then:
-                  - action: climate.turn_off
-                    target:
-                      entity_id: climate.bedroom_mitp_heat_pump_1_climate
+      - action: climate.turn_off
+        target:
+          entity_id:
+            - climate.living_room
+            - climate.office_mitp_heat_pump_2_climate
+            - climate.bedroom_2_mitp_heat_pump_3_climate
+      - if:
+          - condition: template
+            value_template: >
+              {{ not (now() >= today_at('03:45:00') and now() < today_at('04:45:00') and is_state('climate.bedroom_mitp_heat_pump_1_climate', 'heat')) }}
+        then:
+          - action: climate.turn_off
+            target:
+              entity_id: climate.bedroom_mitp_heat_pump_1_climate
 
   # ----------------------------------------------------------------------------
   # 6. WINTER 3:45 AM CLOSED-LOOP MASTER PRE-HEAT & 4:45 AM HARD SHUTOFF
+  #    Uses physical outdoor condenser thermistor with weather.home fallback + alert
   # ----------------------------------------------------------------------------
   - id: hvac_winter_morning_preheat
     alias: "HVAC - 6. Winter 3:45 AM Closed-Loop Master Pre-Heat & 4:45 AM Hard Off"
-    mode: single
+    mode: queued
+    max: 4
     trigger:
       - platform: time
         id: start_heat
@@ -1016,9 +809,13 @@ automation:
       - platform: template
         id: demand_heat
         value_template: >
+          {% set mb_t = state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') %}
+          {% set cond_t = states('sensor.bedroom_mitp_heat_pump_1_outdoor_temperature') %}
+          {% set wx_t = state_attr('weather.home', 'temperature') %}
+          {% set out_t = cond_t | float if is_number(cond_t) else (wx_t | float if is_number(wx_t) else none) %}
           {{ is_state('climate.bedroom_mitp_heat_pump_1_climate', 'off') and
-             (state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') | float(70) < 68.0) and
-             (states('sensor.bedroom_mitp_heat_pump_1_outdoor_temperature') | float(65) < 58.0) }}
+             is_number(mb_t) and (mb_t | float < 68.0) and
+             (out_t is not none) and (out_t < 58.0) }}
         for: "00:03:00"
       - platform: template
         id: step_up_heat
@@ -1031,6 +828,29 @@ automation:
         id: stop_heat
         at: "04:45:00"
     action:
+      - variables:
+          mb_raw: "{{ state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') }}"
+          cond_raw: "{{ states('sensor.bedroom_mitp_heat_pump_1_outdoor_temperature') }}"
+          wx_raw: "{{ state_attr('weather.home', 'temperature') }}"
+          cond_ok: "{{ is_number(cond_raw) }}"
+          wx_ok: "{{ is_number(wx_raw) }}"
+          mb_ok: "{{ is_number(mb_raw) }}"
+          eff_outdoor_t: "{{ cond_raw | float if cond_ok else (wx_raw | float if wx_ok else none) }}"
+
+      # Alert immediately on 03:45 check if local condenser thermistor or MB sensor is unavailable
+      - if:
+          - condition: template
+            value_template: "{{ trigger.id == 'start_heat' and (not cond_ok or not mb_ok) }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: hvac_preheat_sensor_warning
+              title: "Thermal Glide: Winter Pre-Heat Sensor Warning"
+              message: >-
+                At 3:45 AM check: Master Bedroom temp={{ mb_raw }}, Outdoor condenser thermistor={{ cond_raw }},
+                weather.home fallback={{ wx_raw }}.
+                {% if not cond_ok and wx_ok %}Fell back to weather.home ({{ wx_raw }}°F).{% endif %}
+
       - choose:
           - conditions:
               - condition: trigger
@@ -1038,15 +858,15 @@ automation:
                   - start_heat
                   - demand_heat
               - condition: time
-                after: "03:44:59"
+                after: "03:44:55"
                 before: "04:35:00"
               - condition: template
                 value_template: >
-                  {{ (state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') | float(70) < 68.0) and
-                     (states('sensor.bedroom_mitp_heat_pump_1_outdoor_temperature') | float(65) < 58.0) }}
+                  {{ mb_ok and (mb_raw | float < 68.0) and
+                     (eff_outdoor_t is not none) and (eff_outdoor_t | float < 58.0) }}
             sequence:
               - variables:
-                  mb_curr: "{{ state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') | float(67) }}"
+                  mb_curr: "{{ mb_raw | float(67) }}"
                   mb_init: "{{ [69.0, (mb_curr + 2.0) | round(0)] | min }}"
               - action: climate.turn_off
                 target:

@@ -382,6 +382,22 @@ def read_legacy_csv_files(nas_dir: str) -> list[tuple]:
     return csv_rows
 
 
+def read_daily_glide_summary(nas_dir: str, max_rows: int = 180) -> list[dict]:
+    """Read recent rows from daily_glide_summary.csv for the auditor self-tuner view."""
+    summary_path = os.path.join(nas_dir, "daily_glide_summary.csv")
+    if not os.path.exists(summary_path):
+        return []
+    rows: list[dict] = []
+    with open(summary_path, "r", newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        for r in reader:
+            date_val = (r.get("date") or "").strip()
+            if not date_val:
+                continue
+            rows.append({k.strip(): (v.strip() if isinstance(v, str) else v) for k, v in r.items() if k})
+    return rows[-max_rows:]
+
+
 def run_sync(
     mode: str,
     ha_db: str,
@@ -435,6 +451,8 @@ def run_sync(
         csv_path = os.path.join(nas_dir, datetime.fromtimestamp(now_epoch).strftime("raw_hvac_%Y_%m_%d.csv"))
         rows_24h = [r[:7] for r in ha_zone_rows if r[7] >= cutoff_24h_epoch]
         atomic_write_csv(csv_path, CSV_COLS, rows_24h)
+
+    daily_summary_rows = read_daily_glide_summary(nas_dir)
 
     arch_con = sqlite3.connect(tmp_db, timeout=30)
     try:
@@ -525,6 +543,7 @@ def run_sync(
             "rows": recent_rows,
             "env_columns": ENV_COLS,
             "env_rows": recent_env,
+            "daily_summary": daily_summary_rows,
         }
         atomic_write_json(os.path.join(www_dir, "latest_archive.json"), latest_payload)
 
@@ -551,6 +570,7 @@ def run_sync(
         "months_written": sorted(months_to_write),
         "web_rows": len(recent_rows),
         "web_env_rows": len(recent_env),
+        "web_daily_summary_rows": len(daily_summary_rows),
     }
 
 

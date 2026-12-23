@@ -1,0 +1,1055 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thermal Glide v2.2 — Multi-Zone HVAC & Compressor Power Auditor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.js"></script>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #111827;
+      --panel-alt: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --lr: #38bdf8;
+      --off: #f59e0b;
+      --b2: #a855f7;
+      --mb: #10b981;
+      --watts: #f43f5e;
+      --cool-active: #0ea5e9;
+      --heat-active: #f97316;
+      --idle-mode: #1e3a8a;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+      line-height: 1.45;
+    }
+    .header-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin-bottom: 14px;
+    }
+    .title-block h1 { font-size: 1.2rem; font-weight: 700; letter-spacing: -0.01em; }
+    .title-block p { font-size: 0.8rem; color: var(--muted); }
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.78rem;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.15);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+    .controls-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      margin-bottom: 14px;
+    }
+    .control-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .control-label {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin-right: 4px;
+      font-weight: 600;
+    }
+    .btn, .zone-pill {
+      background: var(--panel-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 11px;
+      font-size: 0.8rem;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      user-select: none;
+    }
+    .btn:hover, .zone-pill:hover { border-color: #64748b; }
+    .btn.active {
+      background: #2563eb;
+      border-color: #3b82f6;
+      font-weight: 600;
+    }
+    .zone-pill .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .zone-pill.active {
+      background: rgba(255, 255, 255, 0.08);
+      border-color: #94a3b8;
+      font-weight: 600;
+    }
+    .zone-pill:not(.active) { opacity: 0.42; }
+    input[type="datetime-local"] {
+      background: var(--panel-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 8px;
+      font-size: 0.78rem;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .kpi-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .kpi-title { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi-val { font-size: 1.45rem; font-weight: 700; margin: 4px 0 2px; }
+    .kpi-sub { font-size: 0.78rem; color: var(--muted); }
+    .chart-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .chart-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .chart-header h2 { font-size: 0.95rem; font-weight: 600; }
+    .legend-inline {
+      display: flex;
+      gap: 14px;
+      font-size: 0.76rem;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+    .swatch { width: 12px; height: 10px; border-radius: 3px; display: inline-block; }
+    .canvas-wrap-temp { position: relative; height: 360px; width: 100%; }
+    .gantt-container {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .gantt-row {
+      display: grid;
+      grid-template-columns: 140px 1fr 75px;
+      align-items: center;
+      gap: 10px;
+    }
+    .gantt-label {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: #e2e8f0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .gantt-track {
+      position: relative;
+      height: 24px;
+      background: #1e293b;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid #334155;
+    }
+    .gantt-seg {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      min-width: 1.5px;
+      transition: opacity 0.12s;
+    }
+    .gantt-seg:hover { opacity: 0.85; outline: 1px solid #fff; z-index: 5; }
+    .gantt-stat {
+      font-size: 0.76rem;
+      color: var(--muted);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    .table-wrap {
+      overflow-x: auto;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8rem;
+    }
+    th, td {
+      padding: 8px 10px;
+      text-align: left;
+      border-bottom: 1px solid #1e293b;
+    }
+    th {
+      position: sticky;
+      top: 0;
+      background: var(--panel-alt);
+      color: var(--muted);
+      font-weight: 600;
+      text-transform: uppercase;
+      font-size: 0.72rem;
+    }
+    #tooltip {
+      position: fixed;
+      pointer-events: none;
+      background: rgba(15, 23, 42, 0.96);
+      border: 1px solid #475569;
+      color: #f8fafc;
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 0.76rem;
+      z-index: 9999;
+      display: none;
+      box-shadow: 0 8px 20px rgba(0,0,0,0.45);
+    }
+  </style>
+</head>
+<body>
+
+  <div id="tooltip"></div>
+
+  <div class="header-bar">
+    <div class="title-block">
+      <h1>Thermal Glide v2.2 — Multi-Zone Telemetry, Compressor Gantt &amp; Power Model</h1>
+      <p>MXZ-4C36NA3 Outdoor Condenser · Synchronized Phase Hand-Off, Cycle &amp; Wattage Auditor</p>
+    </div>
+    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+      <span id="statusBadge" class="status-badge">Auto-Loading Telemetry...</span>
+      <button class="btn" onclick="syncLiveHistory()">+ Fetch Live Today (HA API)</button>
+      <label class="btn" style="cursor:pointer;">
+        Import DB/CSV/JSON
+        <input type="file" id="fileInput" multiple accept=".db,.sqlite,.csv,.json" style="display:none;" onchange="handleManualFiles(event)" />
+      </label>
+    </div>
+  </div>
+
+  <div class="controls-bar">
+    <div class="control-group" id="zonePills">
+      <span class="control-label">Zones &amp; Power:</span>
+      <button class="zone-pill active" data-zone="climate.living_room" onclick="toggleZone(this)">
+        <span class="dot" style="background:var(--lr)"></span>Living Room
+      </button>
+      <button class="zone-pill active" data-zone="climate.office_mitp_heat_pump_2_climate" onclick="toggleZone(this)">
+        <span class="dot" style="background:var(--off)"></span>Office
+      </button>
+      <button class="zone-pill active" data-zone="climate.bedroom_2_mitp_heat_pump_3_climate" onclick="toggleZone(this)">
+        <span class="dot" style="background:var(--b2)"></span>Bedroom 2
+      </button>
+      <button class="zone-pill active" data-zone="climate.bedroom_mitp_heat_pump_1_climate" onclick="toggleZone(this)">
+        <span class="dot" style="background:var(--mb)"></span>Master Bed
+      </button>
+      <button class="zone-pill active" id="wattsToggleBtn" onclick="toggleWattsLine(this)">
+        <span class="dot" style="background:var(--watts)"></span>Est. Watts (Right Axis)
+      </button>
+    </div>
+
+    <div class="control-group">
+      <span class="control-label">Range:</span>
+      <button class="btn" onclick="setQuickRange(6, this)">6h</button>
+      <button class="btn active" id="btn24h" onclick="setQuickRange(24, this)">24h</button>
+      <button class="btn" onclick="setQuickRange(72, this)">3d</button>
+      <button class="btn" onclick="setQuickRange(168, this)">7d</button>
+      <button class="btn" onclick="setQuickRange(720, this)">30d</button>
+      <button class="btn" onclick="setQuickRange(0, this)">All</button>
+      <input type="datetime-local" id="startPicker" onchange="applyCustomRange()" />
+      <span style="color:var(--muted); font-size:0.8rem;">to</span>
+      <input type="datetime-local" id="endPicker" onchange="applyCustomRange()" />
+    </div>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi-card">
+      <div class="kpi-title">Total Compressor Runtime</div>
+      <div class="kpi-val" id="kpiRuntime">--</div>
+      <div class="kpi-sub" id="kpiRuntimeSub">Selected window across active zones</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-title">Compressor Cycles &amp; Mean Run</div>
+      <div class="kpi-val" id="kpiCycles">--</div>
+      <div class="kpi-sub" id="kpiCyclesSub">Short-cycle threshold: &lt; 5.0 min</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-title">Multi-Zone Simultaneity</div>
+      <div class="kpi-val" id="kpiOverlap">--</div>
+      <div class="kpi-sub" id="kpiOverlapSub">2+ zones cooling together vs solo</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-title">Est. Condenser Energy &amp; Peak</div>
+      <div class="kpi-val" id="kpiDelta">--</div>
+      <div class="kpi-sub" id="kpiDeltaSub">Peak Watts &amp; debounced (&ge;15s) ΔT</div>
+    </div>
+  </div>
+
+  <div class="chart-card">
+    <div class="chart-header">
+      <h2>Ambient Temperature vs. Setpoint Glide (°F) &amp; Condenser Power (W)</h2>
+      <div class="legend-inline">
+        <span class="legend-item"><span class="swatch" style="background:var(--lr)"></span>Living Room</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--off)"></span>Office</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--b2)"></span>Bedroom 2</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--mb)"></span>Master Bed</span>
+        <span class="legend-item"><span style="border-bottom:2px dashed #94a3b8; width:14px; display:inline-block;"></span>Target Setpoint</span>
+        <span class="legend-item"><span class="swatch" style="background:rgba(244, 63, 94, 0.45); border:1px solid var(--watts);"></span>Est. Condenser Watts (W)</span>
+      </div>
+    </div>
+    <div class="canvas-wrap-temp">
+      <canvas id="tempChart"></canvas>
+    </div>
+  </div>
+
+  <div class="chart-card">
+    <div class="chart-header">
+      <h2>Compressor Activity &amp; HVAC Mode State Timeline (Hover Bars for Exact Cycle &amp; Wattage Details)</h2>
+      <div class="legend-inline">
+        <span class="legend-item"><span class="swatch" style="background:#38bdf8"></span>2+ Zones Overlap (High Efficiency)</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--cool-active)"></span>Compressor Cooling</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--heat-active)"></span>Compressor Heating</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--idle-mode)"></span>Cool/Heat Idle (Thermo-Off)</span>
+        <span class="legend-item"><span class="swatch" style="background:#1e293b; border:1px solid #475569"></span>Off (Coast)</span>
+      </div>
+    </div>
+    <div class="gantt-container" id="ganttContainer"></div>
+  </div>
+
+  <div class="chart-card">
+    <div class="chart-header">
+      <h2>Individual Compressor Run Cycles (In Selected Date Window)</h2>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Zone</th>
+            <th>Action</th>
+            <th>Start Time</th>
+            <th>End Time</th>
+            <th>Duration</th>
+            <th>Start &rarr; End Temp</th>
+            <th>Setpoint</th>
+          </tr>
+        </thead>
+        <tbody id="cycleTableBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+<script>
+const ZONES = {
+  "climate.living_room": { name: "Living Room", color: "#38bdf8" },
+  "climate.office_mitp_heat_pump_2_climate": { name: "Office", color: "#f59e0b" },
+  "climate.bedroom_2_mitp_heat_pump_3_climate": { name: "Bedroom 2", color: "#a855f7" },
+  "climate.bedroom_mitp_heat_pump_1_climate": { name: "Master Bedroom", color: "#10b981" }
+};
+
+const ZONE_REMAP = {
+  "climate.living_room": "climate.living_room",
+  "climate.office": "climate.office_mitp_heat_pump_2_climate",
+  "climate.office_mitp_heat_pump_2_climate": "climate.office_mitp_heat_pump_2_climate",
+  "climate.bedroom_2": "climate.bedroom_2_mitp_heat_pump_3_climate",
+  "climate.bedroom_2_mitp_heat_pump_3_climate": "climate.bedroom_2_mitp_heat_pump_3_climate",
+  "climate.master_bedroom": "climate.bedroom_mitp_heat_pump_1_climate",
+  "climate.bedroom_mitp_heat_pump_1_climate": "climate.bedroom_mitp_heat_pump_1_climate"
+};
+
+let rawRecords = []; // { ts: ms, tsStr, zone, mode, action, curr, targ, delta }
+let activeZones = new Set(Object.keys(ZONES));
+let showWattsOverlay = true;
+let windowStartMs = null;
+let windowEndMs = null;
+let tempChartInstance = null;
+
+function setStatus(text, isWarn = false) {
+  const el = document.getElementById("statusBadge");
+  el.textContent = text;
+  el.style.background = isWarn ? "rgba(245, 158, 11, 0.15)" : "rgba(16, 185, 129, 0.15)";
+  el.style.color = isWarn ? "#fbbf24" : "#34d399";
+  el.style.borderColor = isWarn ? "rgba(245, 158, 11, 0.35)" : "rgba(16, 185, 129, 0.35)";
+}
+
+function parseTimestampMs(str) {
+  if (!str) return NaN;
+  const iso = str.includes("T") ? str : str.replace(" ", "T");
+  return new Date(iso).getTime();
+}
+
+function ingestRows(rowsArray) {
+  const seen = new Set(rawRecords.map(r => r.ts + "|" + r.zone));
+  for (const r of rowsArray) {
+    const [tsStr, rawZone, mode, action, curr, targ, delta] = r;
+    const zone = ZONE_REMAP[(rawZone || "").trim()];
+    if (!zone || !ZONES[zone]) continue;
+    const ts = parseTimestampMs(tsStr);
+    if (isNaN(ts)) continue;
+    const key = ts + "|" + zone;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rawRecords.push({
+      ts,
+      tsStr,
+      zone,
+      mode: (mode || "off").toLowerCase(),
+      action: (action || "off").toLowerCase(),
+      curr: curr !== null && curr !== "" && !isNaN(Number(curr)) ? Number(curr) : null,
+      targ: targ !== null && targ !== "" && !isNaN(Number(targ)) ? Number(targ) : null,
+      delta: delta !== null && delta !== "" && !isNaN(Number(delta)) ? Number(delta) : 0
+    });
+  }
+  rawRecords.sort((a, b) => a.ts - b.ts);
+}
+
+async function autoLoadArchives() {
+  let loadedFromArchive = false;
+
+  // 1. Primary: Load single rolling latest_archive.json from real /config/www/hvac_logs/ folder
+  try {
+    const res = await fetch("./hvac_logs/latest_archive.json?t=" + Date.now());
+    if (res.ok) {
+      const data = await res.json();
+      ingestRows(data.rows || []);
+      loadedFromArchive = true;
+      setStatus(`Loaded ${rawRecords.length.toLocaleString()} archive states (Updated ${data.updated_at || "recent"})`);
+    }
+  } catch (_) {}
+
+  // 2. Fallback: Check manifest.json + monthly partitions if present
+  if (!loadedFromArchive) {
+    try {
+      const res = await fetch("./hvac_logs/manifest.json?t=" + Date.now());
+      if (res.ok) {
+        const manifest = await res.json();
+        const months = (manifest.months || []).slice(-3);
+        for (const m of months) {
+          const mRes = await fetch(`./hvac_logs/${m}.json?t=` + Date.now());
+          if (mRes.ok) {
+            const data = await mRes.json();
+            ingestRows(data.rows || []);
+          }
+        }
+        if (rawRecords.length > 0) {
+          loadedFromArchive = true;
+          setStatus(`Loaded ${rawRecords.length.toLocaleString()} states (Updated ${manifest.updated_at})`);
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 3. Stitch live history from Home Assistant API (with explicit end_time fix)
+  await syncLiveHistory(true);
+
+  if (rawRecords.length > 0) {
+    setQuickRange(24, document.getElementById("btn24h"));
+  } else {
+    setStatus("Run export_raw_hvac_sqlite or import hvac_archive.db / CSV", true);
+  }
+}
+
+async function syncLiveHistory(silent = false) {
+  try {
+    // If no archive is loaded yet, fetch up to 14 days from HA recorder; otherwise stitch the last 48 hours
+    const lookbackHours = rawRecords.length > 500 ? 48 : 336;
+    const startIso = new Date(Date.now() - lookbackHours * 3600 * 1000).toISOString();
+    const endIso = new Date().toISOString();
+    const entityList = Object.keys(ZONES).join(",");
+    // CRITICAL FIX: Explicit end_time prevents Home Assistant from truncating response to 24h after startIso
+    const apiPath = `history/period/${startIso}?end_time=${encodeURIComponent(endIso)}&filter_entity_id=${entityList}`;
+    let historyArrays = null;
+
+    // 1. Primary: Use HA frontend's native callApi() (works on iOS/Android Companion App & Desktop)
+    try {
+      const haEl = window.parent?.document?.querySelector("home-assistant") ||
+                   window.top?.document?.querySelector("home-assistant");
+      if (haEl && haEl.hass && typeof haEl.hass.callApi === "function") {
+        historyArrays = await haEl.hass.callApi("GET", apiPath);
+      }
+    } catch (domErr) {
+      console.warn("DOM callApi fallback:", domErr);
+    }
+
+    // 2. Fallback: Use localStorage Bearer token if opened in standalone browser tab
+    if (!historyArrays) {
+      let token = null;
+      try {
+        const rawTokens = window.parent?.localStorage?.getItem("hassTokens") ||
+                          localStorage.getItem("hassTokens");
+        if (rawTokens) {
+          const parsed = JSON.parse(rawTokens);
+          token = parsed.access_token || parsed?.data?.access_token;
+        }
+      } catch (_) {}
+
+      if (!token) {
+        if (!silent) setStatus("No HA session found — open inside HA dashboard", true);
+        return;
+      }
+
+      const res = await fetch(`/api/${apiPath}`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      historyArrays = await res.json();
+    }
+
+    const newRows = [];
+    for (const entityStates of (historyArrays || [])) {
+      for (const st of entityStates) {
+        const dt = new Date(st.last_updated || st.last_changed);
+        const pad = n => String(n).padStart(2, "0");
+        const localStr = `${dt.getFullYear()}-${pad(dt.getMonth()+1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+        const attrs = st.attributes || {};
+        const curr = attrs.current_temperature ?? null;
+        const targ = attrs.temperature ?? null;
+        const mode = st.state || "off";
+        const action = attrs.hvac_action || (mode === "off" ? "off" : "idle");
+        let delta = 0;
+        if (mode === "cool" && curr !== null && targ !== null) delta = Math.max(0, +(curr - targ).toFixed(2));
+        if (mode === "heat" && curr !== null && targ !== null) delta = -Math.max(0, +(targ - curr).toFixed(2));
+        newRows.push([localStr, st.entity_id, mode, action, curr, targ, delta]);
+      }
+    }
+
+    ingestRows(newRows);
+    const spanDays = rawRecords.length > 1
+      ? ((rawRecords[rawRecords.length - 1].ts - rawRecords[0].ts) / 86400000).toFixed(1)
+      : "0.0";
+    setStatus(`Synced ${rawRecords.length.toLocaleString()} states (${spanDays}d span)`);
+    if (!windowStartMs) setQuickRange(24, document.getElementById("btn24h"));
+    else renderAll();
+  } catch (e) {
+    if (!silent) setStatus(`Live sync error: ${e.message || e}`, true);
+  }
+}
+
+async function handleManualFiles(evt) {
+  const files = Array.from(evt.target.files || []);
+  if (!files.length) return;
+  let loaded = 0;
+
+  for (const file of files) {
+    if (file.name.endsWith(".db") || file.name.endsWith(".sqlite")) {
+      try {
+        setStatus(`Reading SQLite database ${file.name}...`);
+        const buf = await file.arrayBuffer();
+        const SQL = await initSqlJs({
+          locateFile: f => `https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/${f}`
+        });
+        const db = new SQL.Database(new Uint8Array(buf));
+        const res = db.exec("SELECT timestamp, zone, hvac_mode, hvac_action, current_temp, target_temp, signed_delta_t FROM telemetry ORDER BY timestamp ASC");
+        if (res.length > 0 && res[0].values) {
+          ingestRows(res[0].values);
+        }
+        db.close();
+      } catch (dbErr) {
+        setStatus(`SQLite import error: ${dbErr.message || dbErr}`, true);
+      }
+      loaded++;
+    } else {
+      await new Promise(resolve => {
+        const reader = new FileReader();
+        reader.onload = e => {
+          const txt = e.target.result;
+          if (file.name.endsWith(".json")) {
+            try {
+              const j = JSON.parse(txt);
+              if (j.rows) ingestRows(j.rows);
+            } catch (_) {}
+          } else {
+            const lines = txt.trim().split(/\r?\n/);
+            const header = lines[0].split(",");
+            if (header.includes("zone") && header.includes("hvac_mode")) {
+              const rows = lines.slice(1).map(l => l.split(","));
+              ingestRows(rows);
+            }
+          }
+          loaded++;
+          resolve();
+        };
+        reader.readAsText(file);
+      });
+    }
+  }
+
+  if (loaded === files.length && rawRecords.length > 0) {
+    const spanDays = ((rawRecords[rawRecords.length - 1].ts - rawRecords[0].ts) / 86400000).toFixed(1);
+    setStatus(`Imported ${files.length} file(s) · ${rawRecords.length.toLocaleString()} records (${spanDays}d span)`);
+    setQuickRange(0, null);
+  }
+}
+
+function toggleZone(btn) {
+  const z = btn.getAttribute("data-zone");
+  if (activeZones.has(z) && activeZones.size > 1) {
+    activeZones.delete(z);
+    btn.classList.remove("active");
+  } else {
+    activeZones.add(z);
+    btn.classList.add("active");
+  }
+  renderAll();
+}
+
+function toggleWattsLine(btn) {
+  showWattsOverlay = !showWattsOverlay;
+  btn.classList.toggle("active", showWattsOverlay);
+  renderAll();
+}
+
+function toLocalInputString(ms) {
+  const d = new Date(ms);
+  const pad = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function setQuickRange(hours, btnEl) {
+  document.querySelectorAll(".controls-bar .btn").forEach(b => b.classList.remove("active"));
+  if (btnEl) btnEl.classList.add("active");
+  if (!rawRecords.length) return;
+  const maxTs = Math.max(rawRecords[rawRecords.length - 1].ts, Date.now());
+  const minTs = rawRecords[0].ts;
+  windowEndMs = maxTs;
+  // CRITICAL FIX: Allow the selected timeframe (3d, 7d, 30d) to set the true X-axis window without clamping to a 24h minTs
+  windowStartMs = hours > 0 ? (maxTs - hours * 3600 * 1000) : minTs;
+  document.getElementById("startPicker").value = toLocalInputString(windowStartMs);
+  document.getElementById("endPicker").value = toLocalInputString(windowEndMs);
+  renderAll();
+}
+
+function applyCustomRange() {
+  document.querySelectorAll(".controls-bar .btn").forEach(b => b.classList.remove("active"));
+  const sVal = document.getElementById("startPicker").value;
+  const eVal = document.getElementById("endPicker").value;
+  if (sVal) windowStartMs = new Date(sVal).getTime();
+  if (eVal) windowEndMs = new Date(eVal).getTime();
+  renderAll();
+}
+
+function buildZoneIntervals(zoneId, startMs, endMs) {
+  const zRows = rawRecords.filter(r => r.zone === zoneId && r.ts <= endMs);
+  if (!zRows.length) return [];
+  const intervals = [];
+  for (let i = 0; i < zRows.length; i++) {
+    const cur = zRows[i];
+    const nextTs = i + 1 < zRows.length ? Math.min(endMs, zRows[i + 1].ts) : endMs;
+    if (nextTs <= startMs) continue;
+    const segStart = Math.max(startMs, cur.ts);
+    const segEnd = nextTs;
+    if (segEnd > segStart) {
+      intervals.push({
+        zone: zoneId,
+        start: segStart,
+        end: segEnd,
+        durMin: (segEnd - segStart) / 60000,
+        mode: cur.mode,
+        action: cur.action,
+        curr: cur.curr,
+        targ: cur.targ,
+        delta: cur.delta
+      });
+    }
+  }
+  return intervals;
+}
+
+function buildZoneChartSeries(zoneId, startMs, endMs, field) {
+  const zRows = rawRecords.filter(r => r.zone === zoneId && r[field] !== null && r.ts <= endMs);
+  if (!zRows.length) return [];
+  const pts = [];
+
+  // Carry forward the last known state prior to windowStartMs so lines don't start blank
+  let prior = null;
+  for (const r of zRows) {
+    if (r.ts < startMs) prior = r;
+    else break;
+  }
+  if (prior) {
+    pts.push({ x: startMs, y: prior[field] });
+  }
+
+  for (const r of zRows) {
+    if (r.ts >= startMs && r.ts <= endMs) {
+      pts.push({ x: r.ts, y: r[field] });
+    }
+  }
+
+  // Extend the last known state to windowEndMs so lines don't cut off at 10:00 PM shutoff
+  const lastKnown = zRows[zRows.length - 1];
+  if (lastKnown && lastKnown.ts < endMs) {
+    if (pts.length === 0) pts.push({ x: Math.max(startMs, lastKnown.ts), y: lastKnown[field] });
+    pts.push({ x: endMs, y: lastKnown[field] });
+  }
+  return pts;
+}
+
+function renderAll() {
+  if (!rawRecords.length || !windowStartMs || !windowEndMs || windowEndMs <= windowStartMs) return;
+
+  const datasets = [];
+  const allIntervalsByZone = {};
+  const mergedCycles = [];
+  let totalCompressorMin = 0;
+  let peakSustainedDelta = 0;
+
+  // Build intervals for all 4 zones so whole-condenser wattage reflects true outdoor unit load
+  const fullSystemIntervals = {};
+  for (const zId of Object.keys(ZONES)) {
+    fullSystemIntervals[zId] = buildZoneIntervals(zId, windowStartMs, windowEndMs);
+  }
+
+  for (const [zId, zMeta] of Object.entries(ZONES)) {
+    if (!activeZones.has(zId)) continue;
+    const ambPoints = buildZoneChartSeries(zId, windowStartMs, windowEndMs, "curr");
+    const targPoints = buildZoneChartSeries(zId, windowStartMs, windowEndMs, "targ");
+
+    datasets.push({
+      label: `${zMeta.name} Ambient (°F)`,
+      data: ambPoints,
+      borderColor: zMeta.color,
+      backgroundColor: zMeta.color,
+      borderWidth: 2,
+      stepped: "after",
+      pointRadius: 0,
+      tension: 0,
+      yAxisID: "y"
+    });
+    datasets.push({
+      label: `${zMeta.name} Setpoint (°F)`,
+      data: targPoints,
+      borderColor: zMeta.color,
+      borderDash: [5, 4],
+      borderWidth: 1.4,
+      stepped: "after",
+      pointRadius: 0,
+      tension: 0,
+      yAxisID: "y"
+    });
+
+    const intervals = fullSystemIntervals[zId];
+    allIntervalsByZone[zId] = intervals;
+
+    // Merge contiguous active compressor intervals into discrete cycles
+    let currentCycle = null;
+    for (const seg of intervals) {
+      if (seg.end - seg.start >= 15000 && Math.abs(seg.delta) > peakSustainedDelta) {
+        peakSustainedDelta = Math.abs(seg.delta);
+      }
+      const isComp = seg.action === "cooling" || seg.action === "heating";
+      if (isComp) {
+        totalCompressorMin += seg.durMin;
+        if (currentCycle && currentCycle.action === seg.action && Math.abs(seg.start - currentCycle.end) < 5000) {
+          currentCycle.end = seg.end;
+          currentCycle.durMin += seg.durMin;
+          currentCycle.endTemp = seg.curr ?? currentCycle.endTemp;
+        } else {
+          if (currentCycle) mergedCycles.push(currentCycle);
+          currentCycle = {
+            zone: zId,
+            zoneName: zMeta.name,
+            color: zMeta.color,
+            action: seg.action,
+            start: seg.start,
+            end: seg.end,
+            durMin: seg.durMin,
+            startTemp: seg.curr,
+            endTemp: seg.curr,
+            targ: seg.targ
+          };
+        }
+      } else if (currentCycle) {
+        currentCycle.endTemp = seg.curr ?? currentCycle.endTemp;
+        mergedCycles.push(currentCycle);
+        currentCycle = null;
+      }
+    }
+    if (currentCycle) mergedCycles.push(currentCycle);
+  }
+
+  // Compute Outdoor Condenser Master Timeline & Estimated Wattage Series
+  const spanMs = windowEndMs - windowStartMs;
+  const bucketCount = Math.min(1440, Math.max(120, Math.floor(spanMs / 60000)));
+  const bucketStep = spanMs / bucketCount;
+  let activeCondenserMin = 0;
+  let overlapCondenserMin = 0;
+  let totalKwh = 0;
+  let peakWatts = 15;
+  const wattsSeries = [];
+  const masterTrackHtml = [];
+
+  for (let b = 0; b < bucketCount; b++) {
+    const bStart = windowStartMs + b * bucketStep;
+    const bMid = bStart + bucketStep / 2;
+    let activeCount = 0;
+    let idleFanCount = 0;
+    let sumDelta = 0;
+
+    for (const intervals of Object.values(fullSystemIntervals)) {
+      for (const seg of intervals) {
+        if (seg.start <= bMid && seg.end >= bMid) {
+          if (seg.action === "cooling" || seg.action === "heating") {
+            activeCount++;
+            sumDelta += Math.max(0.5, Math.abs(seg.delta || 0.5));
+          } else if (seg.mode !== "off") {
+            idleFanCount++;
+          }
+          break;
+        }
+      }
+    }
+
+    // Calculate MXZ-4C36NA3 estimated power draw (Watts) for this time bucket
+    let estWatts = 15 + (idleFanCount * 7);
+    if (activeCount > 0) {
+      estWatts = Math.min(3150, Math.round(420 + (activeCount - 1) * 180 + (sumDelta * 320)));
+    }
+    if (estWatts > peakWatts) peakWatts = estWatts;
+    const bMin = bucketStep / 60000;
+    totalKwh += (estWatts * (bMin / 60)) / 1000;
+    wattsSeries.push({ x: Math.round(bStart), y: estWatts });
+
+    if (activeCount > 0) {
+      activeCondenserMin += bMin;
+      if (activeCount >= 2) overlapCondenserMin += bMin;
+      const leftPct = ((bStart - windowStartMs) / spanMs) * 100;
+      const widthPct = (bucketStep / spanMs) * 100;
+      const bg = activeCount >= 2 ? "#38bdf8" : "#0284c7";
+      masterTrackHtml.push(
+        `<div class="gantt-seg" style="left:${leftPct.toFixed(3)}%;width:${Math.max(0.15, widthPct).toFixed(3)}%;background:${bg}" ` +
+        `onmousemove="showTip(event, 'MXZ-4C36NA3 (~${estWatts} W)', '${new Date(bStart).toLocaleTimeString()} — ${activeCount} zone(s) calling | ΔT sum: ${sumDelta.toFixed(1)}°F')"></div>`
+      );
+    }
+  }
+
+  if (showWattsOverlay) {
+    datasets.push({
+      label: "Est. Condenser Power (W)",
+      data: wattsSeries,
+      borderColor: "rgba(244, 63, 94, 0.85)",
+      backgroundColor: "rgba(244, 63, 94, 0.14)",
+      borderWidth: 1.6,
+      fill: true,
+      stepped: "after",
+      pointRadius: 0,
+      tension: 0,
+      yAxisID: "yWatts",
+      order: 10
+    });
+  }
+
+  // Render Temperature + Wattage Chart
+  const ctx = document.getElementById("tempChart").getContext("2d");
+  if (tempChartInstance) tempChartInstance.destroy();
+  tempChartInstance = new Chart(ctx, {
+    type: "line",
+    data: { datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: "nearest", axis: "x", intersect: false },
+      scales: {
+        x: {
+          type: "time",
+          min: windowStartMs,
+          max: windowEndMs,
+          grid: { color: "rgba(51,65,85,0.4)" },
+          ticks: { color: "#94a3b8" }
+        },
+        y: {
+          type: "linear",
+          position: "left",
+          grid: { color: "rgba(51,65,85,0.4)" },
+          ticks: { color: "#94a3b8", callback: v => v + "°F" },
+          title: { display: true, text: "Temperature (°F)", color: "#94a3b8", font: { size: 11 } }
+        },
+        yWatts: {
+          type: "linear",
+          position: "right",
+          display: showWattsOverlay,
+          min: 0,
+          suggestedMax: Math.max(1500, Math.ceil(peakWatts / 500) * 500),
+          grid: { drawOnChartArea: false },
+          ticks: { color: "#fb7185", callback: v => v + " W" },
+          title: { display: true, text: "Est. Power (W)", color: "#fb7185", font: { size: 11 } }
+        }
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: "rgba(15,23,42,0.95)",
+          borderColor: "#475569",
+          borderWidth: 1
+        }
+      }
+    }
+  });
+
+  // Render Gantt Bars & Update KPI Cards
+  renderGanttAndKPIs(
+    allIntervalsByZone,
+    mergedCycles,
+    totalCompressorMin,
+    peakSustainedDelta,
+    masterTrackHtml,
+    activeCondenserMin,
+    overlapCondenserMin,
+    totalKwh,
+    peakWatts
+  );
+}
+
+function renderGanttAndKPIs(
+  allIntervalsByZone,
+  mergedCycles,
+  totalCompressorMin,
+  peakSustainedDelta,
+  masterTrackHtml,
+  activeCondenserMin,
+  overlapCondenserMin,
+  totalKwh,
+  peakWatts
+) {
+  const container = document.getElementById("ganttContainer");
+  container.innerHTML = "";
+  const spanMs = windowEndMs - windowStartMs;
+
+  // Insert Master Outdoor Condenser Row
+  const masterRow = document.createElement("div");
+  masterRow.className = "gantt-row";
+  masterRow.innerHTML = `
+    <div class="gantt-label" style="color:#38bdf8">MXZ-4C36NA3 (Out)</div>
+    <div class="gantt-track" onmouseleave="hideTip()">${masterTrackHtml.join("")}</div>
+    <div class="gantt-stat">${formatMins(activeCondenserMin)}</div>
+  `;
+  container.appendChild(masterRow);
+
+  // Insert Individual Zone Rows
+  for (const [zId, zMeta] of Object.entries(ZONES)) {
+    if (!activeZones.has(zId)) continue;
+    const intervals = allIntervalsByZone[zId] || [];
+    let zoneCompMin = 0;
+    const segHtml = [];
+
+    for (const seg of intervals) {
+      if (seg.mode === "off" && seg.action === "off") continue;
+      const leftPct = ((seg.start - windowStartMs) / spanMs) * 100;
+      const widthPct = ((seg.end - seg.start) / spanMs) * 100;
+      let bg = "var(--idle-mode)";
+      let label = `Mode: ${seg.mode.toUpperCase()} (Idle / Thermo-Off)`;
+      if (seg.action === "cooling") {
+        bg = "var(--cool-active)";
+        zoneCompMin += seg.durMin;
+        label = `COMPRESSOR COOLING (${seg.durMin.toFixed(1)} min)`;
+      } else if (seg.action === "heating") {
+        bg = "var(--heat-active)";
+        zoneCompMin += seg.durMin;
+        label = `COMPRESSOR HEATING (${seg.durMin.toFixed(1)} min)`;
+      }
+      const timeRange = `${new Date(seg.start).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'})} → ${new Date(seg.end).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'})}`;
+      const tempInfo = `Ambient: ${seg.curr ?? '--'}°F | Setpoint: ${seg.targ ?? '--'}°F`;
+      segHtml.push(
+        `<div class="gantt-seg" style="left:${leftPct.toFixed(3)}%;width:${Math.max(0.18, widthPct).toFixed(3)}%;background:${bg}" ` +
+        `onmousemove="showTip(event, '${zMeta.name} — ${label}', '${timeRange}<br>${tempInfo}')"></div>`
+      );
+    }
+
+    const row = document.createElement("div");
+    row.className = "gantt-row";
+    row.innerHTML = `
+      <div class="gantt-label"><span style="color:${zMeta.color}">●</span> ${zMeta.name}</div>
+      <div class="gantt-track" onmouseleave="hideTip()">${segHtml.join("")}</div>
+      <div class="gantt-stat">${formatMins(zoneCompMin)}</div>
+    `;
+    container.appendChild(row);
+  }
+
+  // Update KPI Cards
+  const cycleCount = mergedCycles.length;
+  const meanCycle = cycleCount > 0 ? (totalCompressorMin / cycleCount).toFixed(1) : "0.0";
+  const shortCycles = mergedCycles.filter(c => c.durMin < 5.0).length;
+  const overlapPct = activeCondenserMin > 0 ? Math.round((overlapCondenserMin / activeCondenserMin) * 100) : 0;
+
+  document.getElementById("kpiRuntime").textContent = formatMins(totalCompressorMin);
+  document.getElementById("kpiRuntimeSub").textContent = `Outdoor unit active: ${formatMins(activeCondenserMin)}`;
+  document.getElementById("kpiCycles").textContent = `${cycleCount} cycles · ${meanCycle}m avg`;
+  document.getElementById("kpiCyclesSub").textContent = `${shortCycles} cycle(s) under 5.0 min`;
+  document.getElementById("kpiOverlap").textContent = `${overlapPct}% multi-zone`;
+  document.getElementById("kpiOverlapSub").textContent = `${formatMins(overlapCondenserMin)} with 2+ zones synced`;
+  document.getElementById("kpiDelta").textContent = `~${totalKwh.toFixed(2)} kWh`;
+  document.getElementById("kpiDeltaSub").textContent = `Peak: ~${peakWatts} W | Max ΔT: ${peakSustainedDelta.toFixed(1)}°F`;
+
+  // Populate Cycle Log Table
+  const tbody = document.getElementById("cycleTableBody");
+  mergedCycles.sort((a, b) => b.start - a.start);
+  tbody.innerHTML = mergedCycles.map(c => `
+    <tr>
+      <td><span style="color:${c.color}">●</span> ${c.zoneName}</td>
+      <td>${c.action.toUpperCase()}</td>
+      <td>${new Date(c.start).toLocaleString()}</td>
+      <td>${new Date(c.end).toLocaleTimeString()}</td>
+      <td><strong>${c.durMin.toFixed(1)} min</strong></td>
+      <td>${c.startTemp ?? '--'}°F &rarr; ${c.endTemp ?? '--'}°F</td>
+      <td>${c.targ ?? '--'}°F</td>
+    </tr>
+  `).join("") || `<tr><td colspan="7" style="color:var(--muted);text-align:center;">No active compressor cycles in selected window.</td></tr>`;
+}
+
+function formatMins(m) {
+  if (m < 60) return `${m.toFixed(1)}m`;
+  const h = Math.floor(m / 60);
+  const rem = Math.round(m % 60);
+  return `${h}h ${rem}m`;
+}
+
+function showTip(evt, title, sub) {
+  const el = document.getElementById("tooltip");
+  el.style.display = "block";
+  el.style.left = Math.min(window.innerWidth - 260, evt.clientX + 14) + "px";
+  el.style.top = (evt.clientY - 56) + "px";
+  el.innerHTML = `<strong>${title}</strong><br><span style="color:#cbd5e1">${sub}</span>`;
+}
+function hideTip() {
+  document.getElementById("tooltip").style.display = "none";
+}
+
+window.addEventListener("DOMContentLoaded", autoLoadArchives);
+</script>
+</body>
+</html>

@@ -6,7 +6,7 @@ Local-first Home Assistant automation package and 100% offline telemetry dashboa
 
 | Repo Path | Home Assistant / Target Path | Purpose |
 | :--- | :--- | :--- |
-| `packages/thermal_glide.yaml` | `/config/packages/thermal_glide.yaml` | Full HA package: helpers (`thermal_glide_enabled`, `b2_guest_mode`, `mb_overlap_precool_enabled`, `timer.hvac_manual_override`), modulation sensors, `history_stats`, closed-loop glide/batching/pre-heat automations, `SLZ-KF12NA`/`MSZ-GL09NA` fan governance, and NAS export failure alerts |
+| `packages/thermal_glide.yaml` | `/config/packages/thermal_glide.yaml` | Full HA package: helpers (`thermal_glide_enabled`, `b2_guest_mode`, `mb_overlap_precool_enabled`, per-zone `timer.hvac_override_*`), modulation sensors, `history_stats`, auto-override + closed-loop glide/batching/pre-heat automations, `SLZ-KF12NA`/`MSZ-GL09NA` fan governance, and NAS export failure alerts |
 | `scripts/export_hvac_telemetry.py` | `/config/scripts/export_hvac_telemetry.py` | Standalone Python archiver (`export` & `backfill`) with NAS mount & monotonic row-count guards, atomic writes, incremental monthly JSONs, UTC epoch DST protection, outdoor sensor archival, and `daily_glide_summary.csv` bundling |
 | `www/glide_auditor.html` | `/config/www/glide_auditor.html` (`/local/glide_auditor.html`) | Multi-zone telemetry chart, outdoor temp overlay, merged compressor Gantt, exact sweep-line BTU/COP power & solo-9k turndown auditor, LADWP R-1A cost summary, and self-tuner audit table (`v2.4`) |
 | `www/vendor/` | `/config/www/vendor/` | Self-hosted `Chart.js`, `chartjs-adapter-date-fns`, and `sql.js` (+ `.wasm`) for 100% offline operation |
@@ -45,7 +45,12 @@ Local-first Home Assistant automation package and 100% offline telemetry dashboa
 * `input_boolean.thermal_glide_enabled` — Master automation pause / vacation mode *(telemetry archival still runs at 2:00 AM)*
 * `input_boolean.b2_guest_mode` — Lowers Bedroom 2 floor/wake-up from `80/82°F` to `76/78°F`
 * `input_boolean.mb_overlap_precool_enabled` & `input_number.mb_overlap_floor_temp` — Controls `8:30–10:00 PM` Master Bedroom overlap pre-cool floor (default `75°F`)
-* `timer.hvac_manual_override` — Pauses the `HVAC - 5B` off-hours coast watchdog for `2h`
+* `input_number.hvac_manual_override_hours` — Auto-override duration when any head is manually adjusted via HA UI or IR remote (default `2.0h`)
+* Per-zone auto-override timers (`restore: true`, cancel manually anytime to resume glide early):
+  * `timer.hvac_override_living_room`
+  * `timer.hvac_override_office`
+  * `timer.hvac_override_bedroom_2`
+  * `timer.hvac_override_master_bedroom`
 
 ## Running Tests Locally
 

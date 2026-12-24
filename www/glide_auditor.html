@@ -4,10 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Thermal Glide v2.4 — Multi-Zone HVAC &amp; Compressor Power Auditor</title>
-  <!-- 100% Local Offline Vendor Assets (/config/www/vendor/) -->
-  <script src="./vendor/chart.umd.min.js"></script>
-  <script src="./vendor/chartjs-adapter-date-fns.bundle.min.js"></script>
-  <script src="./vendor/sql-wasm.js"></script>
+  <!-- Vendor assets load local-first from ./vendor/ (/config/www/vendor/) with automatic CDN fallback -->
   <style>
     :root {
       --bg: #0b1120;
@@ -652,7 +649,84 @@ function parseDailySummaryCsvText(txt) {
   return out;
 }
 
+const VENDOR_SOURCES = {
+  chart: {
+    local: "./vendor/chart.umd.min.js",
+    cdn: "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"
+  },
+  dateAdapter: {
+    local: "./vendor/chartjs-adapter-date-fns.bundle.min.js",
+    cdn: "https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"
+  },
+  sqlJs: {
+    local: "./vendor/sql-wasm.js",
+    localBase: "./vendor/",
+    cdn: "https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.js",
+    cdnBase: "https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/"
+  }
+};
+
+let chartLibsPromise = null;
+let sqlJsPromise = null;
+let vendorUsedCdnFallback = false;
+let sqlWasmBaseUrl = VENDOR_SOURCES.sqlJs.localBase;
+
+function loadScriptTag(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.async = false;
+    s.onload = () => resolve(src);
+    s.onerror = () => {
+      s.remove();
+      reject(new Error(`Failed to load ${src}`));
+    };
+    document.head.appendChild(s);
+  });
+}
+
+async function loadScriptWithFallback(localSrc, cdnSrc) {
+  try {
+    await loadScriptTag(localSrc);
+    return "local";
+  } catch (_) {
+    vendorUsedCdnFallback = true;
+    await loadScriptTag(cdnSrc);
+    return "cdn";
+  }
+}
+
+function ensureChartLibsLoaded() {
+  if (typeof Chart !== "undefined") return Promise.resolve(true);
+  if (!chartLibsPromise) {
+    chartLibsPromise = (async () => {
+      try {
+        await loadScriptWithFallback(VENDOR_SOURCES.chart.local, VENDOR_SOURCES.chart.cdn);
+        await loadScriptWithFallback(VENDOR_SOURCES.dateAdapter.local, VENDOR_SOURCES.dateAdapter.cdn);
+        return typeof Chart !== "undefined";
+      } catch (err) {
+        console.warn("Chart library load failed (both ./vendor/ and CDN):", err);
+        return false;
+      }
+    })();
+  }
+  return chartLibsPromise;
+}
+
+function ensureSqlJsLoaded() {
+  if (typeof initSqlJs === "function") return Promise.resolve(true);
+  if (!sqlJsPromise) {
+    sqlJsPromise = (async () => {
+      const source = await loadScriptWithFallback(VENDOR_SOURCES.sqlJs.local, VENDOR_SOURCES.sqlJs.cdn);
+      sqlWasmBaseUrl = source === "local" ? VENDOR_SOURCES.sqlJs.localBase : VENDOR_SOURCES.sqlJs.cdnBase;
+      return typeof initSqlJs === "function";
+    })();
+  }
+  return sqlJsPromise;
+}
+
 async function autoLoadArchives() {
+  await ensureChartLibsLoaded();
   let loadedFromArchive = false;
 
   // 1. Primary: Load single rolling latest_archive.json from real /config/www/hvac_logs/ folder
@@ -711,6 +785,7 @@ function computeDynamicLookbackHours(records, nowMs = Date.now()) {
 
 async function syncLiveHistory(silent = false) {
   try {
+    await ensureChartLibsLoaded();
     const lookbackHours = computeDynamicLookbackHours(rawRecords, Date.now());
     const startIso = new Date(Date.now() - lookbackHours * 3600 * 1000).toISOString();
     const endIso = new Date().toISOString();
@@ -791,7 +866,8 @@ async function syncLiveHistory(silent = false) {
     const spanDays = rawRecords.length > 1
       ? ((rawRecords[rawRecords.length - 1].ts - rawRecords[0].ts) / 86400000).toFixed(1)
       : "0.0";
-    setStatus(`Synced ${rawRecords.length.toLocaleString()} states (${spanDays}d span · +${lookbackHours}h live)`);
+    const cdnHint = vendorUsedCdnFallback ? " · CDN fallback" : "";
+    setStatus(`Synced ${rawRecords.length.toLocaleString()} states (${spanDays}d span · +${lookbackHours}h live${cdnHint})`);
     if (!windowStartMs) setQuickRange(24, document.getElementById("btn24h"));
     else renderAll();
   } catch (e) {
@@ -802,15 +878,17 @@ async function syncLiveHistory(silent = false) {
 async function handleManualFiles(evt) {
   const files = Array.from(evt.target.files || []);
   if (!files.length) return;
+  await ensureChartLibsLoaded();
   let loaded = 0;
 
   for (const file of files) {
     if (file.name.endsWith(".db") || file.name.endsWith(".sqlite")) {
       try {
         setStatus(`Reading SQLite database ${file.name}...`);
+        await ensureSqlJsLoaded();
         const buf = await file.arrayBuffer();
         const SQL = await initSqlJs({
-          locateFile: f => `./vendor/${f}`
+          locateFile: f => `${sqlWasmBaseUrl}${f}`
         });
         const db = new SQL.Database(new Uint8Array(buf));
         const colInfo = db.exec("PRAGMA table_info(telemetry)");
@@ -1433,54 +1511,68 @@ function renderAll() {
     });
   }
 
-  const ctx = document.getElementById("tempChart").getContext("2d");
-  if (tempChartInstance) tempChartInstance.destroy();
-  tempChartInstance = new Chart(ctx, {
-    type: "line",
-    data: { datasets },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: false,
-      interaction: { mode: "nearest", axis: "x", intersect: false },
-      scales: {
-        x: {
-          type: "time",
-          min: windowStartMs,
-          max: windowEndMs,
-          grid: { color: "rgba(51,65,85,0.4)" },
-          ticks: { color: "#94a3b8" }
+  // Always populate KPIs, Gantt bars, Daily Energy & Cycle tables first so a missing
+  // chart library can never leave the dashboard blank.
+  renderGanttAndKPIs(allIntervalsByZone, mergedCycles, totalFilteredZoneMin, peakSustainedDelta, sweep);
+
+  const canvasEl = document.getElementById("tempChart");
+  if (!canvasEl) return;
+  if (typeof Chart === "undefined") {
+    setStatus("Chart.js unavailable — copy www/vendor/ to /config/www/vendor/ or check internet", true);
+    return;
+  }
+
+  try {
+    const ctx = canvasEl.getContext("2d");
+    if (tempChartInstance) tempChartInstance.destroy();
+    tempChartInstance = new Chart(ctx, {
+      type: "line",
+      data: { datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        interaction: { mode: "nearest", axis: "x", intersect: false },
+        scales: {
+          x: {
+            type: "time",
+            min: windowStartMs,
+            max: windowEndMs,
+            grid: { color: "rgba(51,65,85,0.4)" },
+            ticks: { color: "#94a3b8" }
+          },
+          y: {
+            type: "linear",
+            position: "left",
+            grid: { color: "rgba(51,65,85,0.4)" },
+            ticks: { color: "#94a3b8", callback: v => v + "°F" },
+            title: { display: true, text: "Temperature (°F)", color: "#94a3b8", font: { size: 11 } }
+          },
+          yWatts: {
+            type: "linear",
+            position: "right",
+            display: showWattsOverlay,
+            min: 0,
+            suggestedMax: Math.max(1500, Math.ceil(sweep.peakWatts / 500) * 500),
+            grid: { drawOnChartArea: false },
+            ticks: { color: "#fb7185", callback: v => v + " W" },
+            title: { display: true, text: "Est. Power (W)", color: "#fb7185", font: { size: 11 } }
+          }
         },
-        y: {
-          type: "linear",
-          position: "left",
-          grid: { color: "rgba(51,65,85,0.4)" },
-          ticks: { color: "#94a3b8", callback: v => v + "°F" },
-          title: { display: true, text: "Temperature (°F)", color: "#94a3b8", font: { size: 11 } }
-        },
-        yWatts: {
-          type: "linear",
-          position: "right",
-          display: showWattsOverlay,
-          min: 0,
-          suggestedMax: Math.max(1500, Math.ceil(sweep.peakWatts / 500) * 500),
-          grid: { drawOnChartArea: false },
-          ticks: { color: "#fb7185", callback: v => v + " W" },
-          title: { display: true, text: "Est. Power (W)", color: "#fb7185", font: { size: 11 } }
-        }
-      },
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          backgroundColor: "rgba(15,23,42,0.95)",
-          borderColor: "#475569",
-          borderWidth: 1
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: "rgba(15,23,42,0.95)",
+            borderColor: "#475569",
+            borderWidth: 1
+          }
         }
       }
-    }
-  });
-
-  renderGanttAndKPIs(allIntervalsByZone, mergedCycles, totalFilteredZoneMin, peakSustainedDelta, sweep);
+    });
+  } catch (chartErr) {
+    console.error("Chart render error:", chartErr);
+    setStatus(`Chart render warning: ${chartErr.message || chartErr}`, true);
+  }
 }
 
 function renderGanttAndKPIs(allIntervalsByZone, mergedCycles, totalFilteredZoneMin, peakSustainedDelta, sweep) {

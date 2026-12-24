@@ -21,7 +21,9 @@ for (const vf of vendorFiles) {
 }
 
 const html = fs.readFileSync(path.join(repoRoot, "www", "glide_auditor.html"), "utf8");
-assert(!html.includes("cdn.jsdelivr.net"), "glide_auditor.html should use local ./vendor/ assets, not CDN");
+assert(html.includes("./vendor/chart.umd.min.js"), "glide_auditor.html must load local ./vendor/chart.umd.min.js first");
+assert(html.includes("loadScriptWithFallback"), "glide_auditor.html must include automatic CDN fallback loader");
+assert(html.includes('typeof Chart === "undefined"'), "renderAll must guard against undefined Chart");
 const match = html.match(/<script>([\s\S]*?)<\/script>/);
 assert(match, "Main <script> block not found");
 
@@ -29,6 +31,10 @@ const sandbox = { console, Date, Math, Number, String, Array, Object, Set, Map, 
 vm.createContext(sandbox);
 vm.runInContext(match[1], sandbox);
 const ZONES = vm.runInContext("ZONES", sandbox);
+const VENDOR_SOURCES = vm.runInContext("VENDOR_SOURCES", sandbox);
+assert.strictEqual(VENDOR_SOURCES.chart.local, "./vendor/chart.umd.min.js");
+assert.strictEqual(VENDOR_SOURCES.dateAdapter.local, "./vendor/chartjs-adapter-date-fns.bundle.min.js");
+assert.strictEqual(VENDOR_SOURCES.sqlJs.local, "./vendor/sql-wasm.js");
 
 // 2. Verify head unit models & BTU weights
 assert.strictEqual(ZONES["climate.living_room"].model, "SLZ-KF12NA");

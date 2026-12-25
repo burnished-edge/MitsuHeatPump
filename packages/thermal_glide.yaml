@@ -17,8 +17,18 @@ shell_command:
     python3 /config/scripts/export_hvac_telemetry.py backfill
 
 # ==============================================================================
-# 2. HELPERS: SELF-TUNING, PER-ZONE OVERRIDES, GUEST MODE, OVERLAP & SNAPSHOTS
+# 2. HELPERS: SEASON MODE, SELF-TUNING, PER-ZONE OVERRIDES, SOFT-RAMP & WINTER
 # ==============================================================================
+input_select:
+  hvac_season_mode:
+    name: "HVAC Season Mode"
+    options:
+      - "Auto"
+      - "Cool Only"
+      - "Heat Only"
+    initial: "Auto"
+    icon: mdi:sun-snowflake-variant
+
 input_datetime:
   thermal_glide_start:
     name: "Thermal Glide Kickoff Time"
@@ -26,6 +36,12 @@ input_datetime:
     has_time: true
     initial: "15:30:00"
     icon: mdi:clock-start
+  winter_heat_start:
+    name: "Winter Heating Glide Kickoff Time"
+    has_date: false
+    has_time: true
+    initial: "17:00:00"
+    icon: mdi:fire-clock
 
 input_boolean:
   thermal_glide_enabled:
@@ -33,13 +49,37 @@ input_boolean:
     initial: true
     icon: mdi:hvac
   b2_guest_mode:
-    name: "Bedroom 2 Guest Mode (76°F Floor)"
+    name: "Bedroom 2 Guest Mode (76°F Cool / Winter Heat)"
     initial: false
     icon: mdi:bed-outline
   mb_overlap_precool_enabled:
     name: "Master Bedroom Pre-10PM Overlap Pre-Cool"
     initial: true
     icon: mdi:snowflake-thermometer
+  winter_morning_lr_batch:
+    name: "Winter 3:45AM Batch Living Room (12k)"
+    initial: true
+    icon: mdi:radiator
+  hvac_manual_soft_ramp_enabled:
+    name: "Manual Large-Swing Soft-Ramp Enabled"
+    initial: true
+    icon: mdi:stairs-up
+  hvac_ramp_active_living_room:
+    name: "Living Room Soft-Ramp Active"
+    initial: false
+    icon: mdi:trending-up
+  hvac_ramp_active_office:
+    name: "Office Soft-Ramp Active"
+    initial: false
+    icon: mdi:trending-up
+  hvac_ramp_active_bedroom_2:
+    name: "Bedroom 2 Soft-Ramp Active"
+    initial: false
+    icon: mdi:trending-up
+  hvac_ramp_active_master_bedroom:
+    name: "Master Bedroom Soft-Ramp Active"
+    initial: false
+    icon: mdi:trending-up
   glide_reached_76_early:
     name: "Living Room Reached 76F Before 6PM"
     icon: mdi:check-circle-outline
@@ -83,6 +123,70 @@ input_number:
     initial: 75
     unit_of_measurement: "°F"
     icon: mdi:thermometer-chevron-down
+  winter_overnight_floor_temp:
+    name: "Winter Overnight Sleep Floor (10PM–3:45AM)"
+    min: 60
+    max: 68
+    step: 1
+    initial: 64
+    unit_of_measurement: "°F"
+    icon: mdi:home-thermometer-outline
+  winter_evening_ceiling_temp:
+    name: "Winter Evening Heating Ceiling (5–10PM)"
+    min: 65
+    max: 72
+    step: 1
+    initial: 68
+    unit_of_measurement: "°F"
+    icon: mdi:thermometer-chevron-up
+  winter_morning_outdoor_cutoff:
+    name: "Winter 3:45AM Outdoor Heating Cutoff"
+    min: 45
+    max: 70
+    step: 1
+    initial: 60
+    unit_of_measurement: "°F"
+    icon: mdi:thermometer-low
+  hvac_soft_ramp_step:
+    name: "Manual Soft-Ramp Step Size"
+    min: 1.0
+    max: 4.0
+    step: 0.5
+    initial: 2.0
+    unit_of_measurement: "°F"
+    icon: mdi:stairs
+  hvac_ramp_target_living_room:
+    name: "Living Room Soft-Ramp Target"
+    min: 60
+    max: 86
+    step: 0.5
+    initial: 70
+    unit_of_measurement: "°F"
+    icon: mdi:target
+  hvac_ramp_target_office:
+    name: "Office Soft-Ramp Target"
+    min: 60
+    max: 86
+    step: 0.5
+    initial: 70
+    unit_of_measurement: "°F"
+    icon: mdi:target
+  hvac_ramp_target_bedroom_2:
+    name: "Bedroom 2 Soft-Ramp Target"
+    min: 60
+    max: 86
+    step: 0.5
+    initial: 70
+    unit_of_measurement: "°F"
+    icon: mdi:target
+  hvac_ramp_target_master_bedroom:
+    name: "Master Bedroom Soft-Ramp Target"
+    min: 60
+    max: 86
+    step: 0.5
+    initial: 70
+    unit_of_measurement: "°F"
+    icon: mdi:target
   lr_7pm_snapshot:
     name: "Living Room 7PM Temp Snapshot"
     min: 55
@@ -114,11 +218,54 @@ input_number:
     step: 0.1
     unit_of_measurement: "°F"
 
+# Dedicated script gives Soft-Ramp clamping its own last_triggered timestamp so
+# HVAC-0 only filters the clamp's CN105 echo (10s) without masking rapid IR presses
+# right after a user powers a head on.
+script:
+  hvac_apply_soft_ramp_clamp:
+    alias: "HVAC - Apply Manual Soft-Ramp Clamp"
+    mode: parallel
+    max: 8
+    fields:
+      entity_id:
+        description: "Climate entity to clamp"
+        example: "climate.bedroom_mitp_heat_pump_1_climate"
+      temperature:
+        description: "Initial clamped target setpoint (°F)"
+        example: 62
+    sequence:
+      - delay: "00:00:01"
+      - action: climate.set_temperature
+        target:
+          entity_id: "{{ entity_id }}"
+        data:
+          temperature: "{{ temperature }}"
+
 # ==============================================================================
-# 3. TEMPLATE SENSORS: REAL-TIME MODULATION DELTA (LTS ENABLED)
+# 3. TEMPLATE SENSORS: REAL-TIME MODULATION DELTA & SOFT-RAMP STATUS
 # ==============================================================================
 template:
   - sensor:
+      - name: "HVAC Active Soft-Ramp Summary"
+        unique_id: hvac_active_soft_ramp_summary
+        icon: mdi:stairs-up
+        state: >
+          {% set zones = [
+            ('Living Room', 'living_room', 'climate.living_room'),
+            ('Office', 'office', 'climate.office_mitp_heat_pump_2_climate'),
+            ('Bedroom 2', 'bedroom_2', 'climate.bedroom_2_mitp_heat_pump_3_climate'),
+            ('Master Bed', 'master_bedroom', 'climate.bedroom_mitp_heat_pump_1_climate')
+          ] %}
+          {% set ns = namespace(items=[]) %}
+          {% for label, key, eid in zones %}
+            {% if is_state('input_boolean.hvac_ramp_active_' ~ key, 'on') %}
+              {% set curr_t = state_attr(eid, 'temperature') %}
+              {% set final_t = states('input_number.hvac_ramp_target_' ~ key) %}
+              {% set ns.items = ns.items + [label ~ ': ' ~ (curr_t | float(0) | round(1) if is_number(curr_t) else '?') ~ '→' ~ (final_t | float(0) | round(1) if is_number(final_t) else '?') ~ '°F'] %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.items | join(', ') if ns.items | length > 0 else 'Idle' }}
+
       - name: "Living Room Modulation Delta"
         unique_id: lr_modulation_delta
         unit_of_measurement: "°F"
@@ -277,22 +424,23 @@ sensor:
     end: "{{ now() }}"
 
 # ==============================================================================
-# 5. AUTOMATIONS: AUTO PER-ZONE OVERRIDE, GLIDE ENGINE, WATCHDOG & ARCHIVER
-#    Hardware: MXZ-4C36NA3 (11.7k BTU min) + SLZ-KF12NA (LR) + 3x MSZ-GL09NA
+# 5. AUTOMATIONS: AUTO OVERRIDE, SOFT-RAMP, COOL & WINTER GLIDE, ARCHIVER
+#    Hardware: MXZ-4C36NA3 (11.7k cool / 11.4k heat min)
+#              + SLZ-KF12NA (LR 12k cassette) + 3x MSZ-GL09NA (9k wall-mount)
 # ==============================================================================
 automation:
   # ----------------------------------------------------------------------------
-  # 0. AUTOMATIC PER-ZONE MANUAL OVERRIDE DETECTOR (HA UI + IR Remote via CN105)
+  # 0. AUTOMATIC PER-ZONE MANUAL OVERRIDE DETECTOR & SOFT-RAMP INTERCEPT
   #    - Detects HA UI changes immediately (context.user_id != none).
   #    - Detects physical Mitsubishi IR remote presses (user_id & parent_id == none)
-  #      while filtering out 1-5s ESPHome CN105 command-echo packets after our own
-  #      control automations fire.
-  #    - Turning a head OFF during off-hours cancels its override immediately.
-  #    - Turning a head OFF during active glide hours starts its override so the
-  #      demand wake-up loop doesn't immediately turn it back on 3 minutes later.
+  #      while filtering ESPHome CN105 command-echo packets after control automations
+  #      (20s), soft-ramp stepper (10s), or clamp script (10s).
+  #    - Never includes itself in ctrl_ids so IR Power-ON + Temp-UP still work!
+  #    - Engages soft-ramp stepping on >= 3.0°F manual swings; repeating the same
+  #      or further target within 60s triggers "Double-Tap Turbo Bypass".
   # ----------------------------------------------------------------------------
   - id: hvac_per_zone_manual_override_detector
-    alias: "HVAC - 0. Auto Per-Zone Manual Override Detector (UI & IR Remote)"
+    alias: "HVAC - 0. Auto Per-Zone Manual Override & Soft-Ramp Intercept"
     mode: parallel
     max: 8
     trigger:
@@ -340,8 +488,9 @@ automation:
           {% else %}
             true
           {% endif %}
-      # Distinguish genuine HA UI actions (user_id != none) from IR remote vs ESPHome CN105 echo:
-      # When user_id is none, reject echoes arriving within 20s of any Thermal Glide control automation.
+      # Distinguish genuine HA UI actions (user_id != none) from IR remote vs ESPHome CN105 echo.
+      # NOTE: Intentionally excludes hvac_per_zone_manual_override_detector from ctrl_ids so
+      # rapid IR remote Power-ON -> Temp-UP sequences are never suppressed.
       - condition: template
         value_template: >
           {% if trigger.to_state.context.user_id is not none %}
@@ -355,6 +504,9 @@ automation:
               'hvac_10pm_mb_snapshot_and_peak_delta',
               'hvac_2am_hard_shutoff_and_archive',
               'hvac_off_hours_coast_watchdog',
+              'hvac_winter_evening_heating_kickoff',
+              'hvac_winter_heating_step_up_and_coast',
+              'hvac_winter_overnight_floor_guard',
               'hvac_winter_morning_preheat'
             ] %}
             {% set ns = namespace(recent=false) %}
@@ -363,36 +515,141 @@ automation:
               {% set lt = a.attributes.last_triggered %}
               {% if aid in ctrl_ids and lt is not none and (now() - lt).total_seconds() < 20 %}
                 {% set ns.recent = true %}
+              {% elif aid == 'hvac_manual_soft_ramp_stepper' and lt is not none and (now() - lt).total_seconds() < 10 %}
+                {% set ns.recent = true %}
               {% endif %}
             {% endfor %}
+            {% set clamp_lt = state_attr('script.hvac_apply_soft_ramp_clamp', 'last_triggered') %}
+            {% if clamp_lt is not none and (now() - clamp_lt).total_seconds() < 10 %}
+              {% set ns.recent = true %}
+            {% endif %}
             {{ not ns.recent }}
           {% endif %}
     action:
       - variables:
-          zone_to_timer:
-            climate.living_room: timer.hvac_override_living_room
-            climate.office_mitp_heat_pump_2_climate: timer.hvac_override_office
-            climate.bedroom_2_mitp_heat_pump_3_climate: timer.hvac_override_bedroom_2
-            climate.bedroom_mitp_heat_pump_1_climate: timer.hvac_override_master_bedroom
-          target_timer: "{{ zone_to_timer[trigger.entity_id] }}"
+          zone_to_key:
+            climate.living_room: living_room
+            climate.office_mitp_heat_pump_2_climate: office
+            climate.bedroom_2_mitp_heat_pump_3_climate: bedroom_2
+            climate.bedroom_mitp_heat_pump_1_climate: master_bedroom
+          zone_key: "{{ zone_to_key[trigger.entity_id] }}"
+          target_timer: "{{ 'timer.hvac_override_' ~ zone_key }}"
+          ramp_flag: "{{ 'input_boolean.hvac_ramp_active_' ~ zone_key }}"
+          ramp_target_entity: "{{ 'input_number.hvac_ramp_target_' ~ zone_key }}"
           override_secs: "{{ (states('input_number.hvac_manual_override_hours') | float(2.0) * 3600) | int }}"
           in_off_hours: >
-            {% set start_t = today_at(states('input_datetime.thermal_glide_start')) %}
-            {{ now() >= today_at('02:01:00') and now() < start_t }}
+            {% set season = states('input_select.hvac_season_mode') %}
+            {% set cool_start = today_at(states('input_datetime.thermal_glide_start')) %}
+            {% set heat_start = today_at(states('input_datetime.winter_heat_start')) %}
+            {% set day_coast_end = heat_start if season == 'Heat Only' else (cool_start if season == 'Cool Only' else ([cool_start, heat_start] | min)) %}
+            {{ (now() >= today_at('04:45:00') and now() < day_coast_end) or
+               (season == 'Cool Only' and now() >= today_at('02:01:00') and now() < today_at('04:45:00')) }}
       - choose:
-          # Manual turn-OFF during off-hours ends the override cleanly
+          # Case 1: Manual turn-OFF always clears any active ramp; cancels override during off-hours
           - conditions:
               - condition: template
-                value_template: "{{ trigger.id == 'mode_change' and trigger.to_state.state == 'off' and in_off_hours }}"
+                value_template: "{{ trigger.id == 'mode_change' and trigger.to_state.state == 'off' }}"
             sequence:
-              - action: timer.cancel
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ ramp_flag }}"
+              - if:
+                  - condition: template
+                    value_template: "{{ in_off_hours }}"
+                then:
+                  - action: timer.cancel
+                    target:
+                      entity_id: "{{ target_timer }}"
+                else:
+                  - action: timer.start
+                    target:
+                      entity_id: "{{ target_timer }}"
+                    data:
+                      duration: "{{ override_secs }}"
+
+          # Case 2: Manual turn-ON or setpoint tweak while in cool/heat
+          - conditions:
+              - condition: template
+                value_template: "{{ trigger.to_state.state in ['cool', 'heat'] }}"
+            sequence:
+              - action: timer.start
                 target:
                   entity_id: "{{ target_timer }}"
-          # Any other manual turn-ON, setpoint tweak, or manual turn-OFF during glide starts/restarts the per-zone timer
+                data:
+                  duration: "{{ override_secs }}"
+              - variables:
+                  desired: "{{ trigger.to_state.attributes.temperature }}"
+                  curr: "{{ trigger.to_state.attributes.current_temperature }}"
+                  mode: "{{ trigger.to_state.state }}"
+                  step: "{{ states('input_number.hvac_soft_ramp_step') | float(2.0) }}"
+                  swing: >
+                    {% if is_number(desired) and is_number(curr) %}
+                      {% if mode == 'heat' %}{{ (desired | float) - (curr | float) }}
+                      {% elif mode == 'cool' %}{{ (curr | float) - (desired | float) }}
+                      {% else %}0{% endif %}
+                    {% else %}
+                      0
+                    {% endif %}
+                  ramp_active: "{{ is_state(ramp_flag, 'on') }}"
+                  prev_target: "{{ states(ramp_target_entity) | float(desired | float(70)) }}"
+                  ramp_changed: "{{ states.input_boolean | selectattr('entity_id', 'eq', ramp_flag) | map(attribute='last_changed') | first | default(none) }}"
+                  ramp_age: "{{ (now() - ramp_changed).total_seconds() if ramp_changed is not none else 9999 }}"
+                  is_turbo_bypass: >
+                    {{ ramp_active and (ramp_age | float(9999) <= 60) and (swing | float(0) >= 3.0) and
+                       ((mode == 'heat' and (desired | float(0)) >= (prev_target | float(0) - 0.5)) or
+                        (mode == 'cool' and (desired | float(0)) <= (prev_target | float(0) + 0.5))) }}
+              - choose:
+                  # Double-tap Turbo Bypass: repeating same or further target within 60s disables ramp immediately
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ is_turbo_bypass }}"
+                    sequence:
+                      - action: input_boolean.turn_off
+                        target:
+                          entity_id: "{{ ramp_flag }}"
+
+                  # Engage or update Soft-Ramp on large directional swings (>= 3.0°F)
+                  - conditions:
+                      - condition: state
+                        entity_id: input_boolean.hvac_manual_soft_ramp_enabled
+                        state: "on"
+                      - condition: template
+                        value_template: "{{ is_number(desired) and is_number(curr) and (swing | float(0) >= 3.0) }}"
+                    sequence:
+                      - variables:
+                          init_targ: >
+                            {% if mode == 'heat' %}
+                              {{ [desired | float, ((curr | float) + (step | float)) | round(0)] | min }}
+                            {% else %}
+                              {{ [desired | float, ((curr | float) - (step | float)) | round(0)] | max }}
+                            {% endif %}
+                      - action: input_number.set_value
+                        target:
+                          entity_id: "{{ ramp_target_entity }}"
+                        data:
+                          value: "{{ [60.0, [86.0, desired | float] | min] | max }}"
+                      - action: input_boolean.turn_on
+                        target:
+                          entity_id: "{{ ramp_flag }}"
+                      - action: script.hvac_apply_soft_ramp_clamp
+                        data:
+                          entity_id: "{{ trigger.entity_id }}"
+                          temperature: "{{ init_targ }}"
+
+                # Small manual nudge (< 3.0°F) or soft-ramp disabled: clear any stale ramp flag
+                default:
+                  - action: input_boolean.turn_off
+                    target:
+                      entity_id: "{{ ramp_flag }}"
+
+          # Any other non-off manual mode change (e.g. fan_only, dry) still holds override timer & clears ramp
           - conditions:
               - condition: template
                 value_template: "{{ not (trigger.id == 'temp_change' and trigger.to_state.state == 'off') }}"
             sequence:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ ramp_flag }}"
               - action: timer.start
                 target:
                   entity_id: "{{ target_timer }}"
@@ -400,7 +657,257 @@ automation:
                   duration: "{{ override_secs }}"
 
   # ----------------------------------------------------------------------------
-  # 1. DAYTIME ZONES: KICKOFF, DEMAND WAKE-UP & OPPORTUNISTIC BATCHING
+  # 0B. MANUAL SOFT-RAMP CLOSED-LOOP STEPPER (Heat & Cool) + CLEANUP
+  #     Advances clamped manual setpoints by hvac_soft_ramp_step until the user's
+  #     saved target is reached; clears ramp flag on completion, off, or timer end.
+  # ----------------------------------------------------------------------------
+  - id: hvac_manual_soft_ramp_stepper
+    alias: "HVAC - 0B. Manual Soft-Ramp Closed-Loop Stepper"
+    mode: parallel
+    max: 8
+    trigger:
+      # Heat step-up triggers
+      - platform: template
+        id: heat|living_room
+        value_template: >
+          {% set step = states('input_number.hvac_soft_ramp_step') | float(2.0) %}
+          {% set lead = [1.0, step * 0.5] | min %}
+          {% set curr_t = state_attr('climate.living_room', 'current_temperature') %}
+          {% set curr_sp = state_attr('climate.living_room', 'temperature') %}
+          {% set final_sp = states('input_number.hvac_ramp_target_living_room') | float(70) %}
+          {{ is_state('input_boolean.hvac_ramp_active_living_room', 'on') and
+             is_state('climate.living_room', 'heat') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float < final_sp - 0.2) and
+             (curr_t | float >= (curr_sp | float - lead)) }}
+        for: "00:00:45"
+      - platform: template
+        id: heat|office
+        value_template: >
+          {% set e = 'climate.office_mitp_heat_pump_2_climate' %}
+          {% set step = states('input_number.hvac_soft_ramp_step') | float(2.0) %}
+          {% set lead = [1.0, step * 0.5] | min %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {% set final_sp = states('input_number.hvac_ramp_target_office') | float(70) %}
+          {{ is_state('input_boolean.hvac_ramp_active_office', 'on') and
+             is_state(e, 'heat') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float < final_sp - 0.2) and
+             (curr_t | float >= (curr_sp | float - lead)) }}
+        for: "00:00:45"
+      - platform: template
+        id: heat|bedroom_2
+        value_template: >
+          {% set e = 'climate.bedroom_2_mitp_heat_pump_3_climate' %}
+          {% set step = states('input_number.hvac_soft_ramp_step') | float(2.0) %}
+          {% set lead = [1.0, step * 0.5] | min %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {% set final_sp = states('input_number.hvac_ramp_target_bedroom_2') | float(70) %}
+          {{ is_state('input_boolean.hvac_ramp_active_bedroom_2', 'on') and
+             is_state(e, 'heat') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float < final_sp - 0.2) and
+             (curr_t | float >= (curr_sp | float - lead)) }}
+        for: "00:00:45"
+      - platform: template
+        id: heat|master_bedroom
+        value_template: >
+          {% set e = 'climate.bedroom_mitp_heat_pump_1_climate' %}
+          {% set step = states('input_number.hvac_soft_ramp_step') | float(2.0) %}
+          {% set lead = [1.0, step * 0.5] | min %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {% set final_sp = states('input_number.hvac_ramp_target_master_bedroom') | float(70) %}
+          {{ is_state('input_boolean.hvac_ramp_active_master_bedroom', 'on') and
+             is_state(e, 'heat') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float < final_sp - 0.2) and
+             (curr_t | float >= (curr_sp | float - lead)) }}
+        for: "00:00:45"
+
+      # Cool step-down triggers
+      - platform: template
+        id: cool|living_room
+        value_template: >
+          {% set step = states('input_number.hvac_soft_ramp_step') | float(2.0) %}
+          {% set lead = [1.0, step * 0.5] | min %}
+          {% set curr_t = state_attr('climate.living_room', 'current_temperature') %}
+          {% set curr_sp = state_attr('climate.living_room', 'temperature') %}
+          {% set final_sp = states('input_number.hvac_ramp_target_living_room') | float(74) %}
+          {{ is_state('input_boolean.hvac_ramp_active_living_room', 'on') and
+             is_state('climate.living_room', 'cool') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float > final_sp + 0.2) and
+             (curr_t | float <= (curr_sp | float + lead)) }}
+        for: "00:00:45"
+      - platform: template
+        id: cool|office
+        value_template: >
+          {% set e = 'climate.office_mitp_heat_pump_2_climate' %}
+          {% set step = states('input_number.hvac_soft_ramp_step') | float(2.0) %}
+          {% set lead = [1.0, step * 0.5] | min %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {% set final_sp = states('input_number.hvac_ramp_target_office') | float(74) %}
+          {{ is_state('input_boolean.hvac_ramp_active_office', 'on') and
+             is_state(e, 'cool') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float > final_sp + 0.2) and
+             (curr_t | float <= (curr_sp | float + lead)) }}
+        for: "00:00:45"
+      - platform: template
+        id: cool|bedroom_2
+        value_template: >
+          {% set e = 'climate.bedroom_2_mitp_heat_pump_3_climate' %}
+          {% set step = states('input_number.hvac_soft_ramp_step') | float(2.0) %}
+          {% set lead = [1.0, step * 0.5] | min %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {% set final_sp = states('input_number.hvac_ramp_target_bedroom_2') | float(74) %}
+          {{ is_state('input_boolean.hvac_ramp_active_bedroom_2', 'on') and
+             is_state(e, 'cool') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float > final_sp + 0.2) and
+             (curr_t | float <= (curr_sp | float + lead)) }}
+        for: "00:00:45"
+      - platform: template
+        id: cool|master_bedroom
+        value_template: >
+          {% set e = 'climate.bedroom_mitp_heat_pump_1_climate' %}
+          {% set step = states('input_number.hvac_soft_ramp_step') | float(2.0) %}
+          {% set lead = [1.0, step * 0.5] | min %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {% set final_sp = states('input_number.hvac_ramp_target_master_bedroom') | float(74) %}
+          {{ is_state('input_boolean.hvac_ramp_active_master_bedroom', 'on') and
+             is_state(e, 'cool') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float > final_sp + 0.2) and
+             (curr_t | float <= (curr_sp | float + lead)) }}
+        for: "00:00:45"
+
+      # Cleanup triggers on override expiry/cancel or unit turn-off
+      - platform: event
+        id: cleanup|living_room
+        event_type:
+          - timer.finished
+          - timer.cancelled
+        event_data:
+          entity_id: timer.hvac_override_living_room
+      - platform: event
+        id: cleanup|office
+        event_type:
+          - timer.finished
+          - timer.cancelled
+        event_data:
+          entity_id: timer.hvac_override_office
+      - platform: event
+        id: cleanup|bedroom_2
+        event_type:
+          - timer.finished
+          - timer.cancelled
+        event_data:
+          entity_id: timer.hvac_override_bedroom_2
+      - platform: event
+        id: cleanup|master_bedroom
+        event_type:
+          - timer.finished
+          - timer.cancelled
+        event_data:
+          entity_id: timer.hvac_override_master_bedroom
+      - platform: state
+        id: cleanup|living_room
+        entity_id: climate.living_room
+        to: "off"
+      - platform: state
+        id: cleanup|office
+        entity_id: climate.office_mitp_heat_pump_2_climate
+        to: "off"
+      - platform: state
+        id: cleanup|bedroom_2
+        entity_id: climate.bedroom_2_mitp_heat_pump_3_climate
+        to: "off"
+      - platform: state
+        id: cleanup|master_bedroom
+        entity_id: climate.bedroom_mitp_heat_pump_1_climate
+        to: "off"
+    action:
+      - variables:
+          parts: "{{ trigger.id.split('|') }}"
+          kind: "{{ parts[0] }}"
+          zone_key: "{{ parts[1] }}"
+          key_to_entity:
+            living_room: climate.living_room
+            office: climate.office_mitp_heat_pump_2_climate
+            bedroom_2: climate.bedroom_2_mitp_heat_pump_3_climate
+            master_bedroom: climate.bedroom_mitp_heat_pump_1_climate
+          zone_entity: "{{ key_to_entity[zone_key] }}"
+          ramp_flag: "{{ 'input_boolean.hvac_ramp_active_' ~ zone_key }}"
+          ramp_target_entity: "{{ 'input_number.hvac_ramp_target_' ~ zone_key }}"
+          step: "{{ states('input_number.hvac_soft_ramp_step') | float(2.0) }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ kind == 'cleanup' }}"
+            sequence:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ ramp_flag }}"
+
+          - conditions:
+              - condition: state
+                entity_id: input_boolean.thermal_glide_enabled
+                state: "on"
+              - condition: template
+                value_template: "{{ kind == 'heat' and is_state(ramp_flag, 'on') and is_state(zone_entity, 'heat') }}"
+            sequence:
+              - variables:
+                  curr_temp: "{{ state_attr(zone_entity, 'current_temperature') | float(65) }}"
+                  curr_targ: "{{ state_attr(zone_entity, 'temperature') | float(65) }}"
+                  final_targ: "{{ states(ramp_target_entity) | float(70) }}"
+                  next_targ: "{{ [final_targ, ([curr_targ, curr_temp] | max + step) | round(0)] | min }}"
+              - action: climate.set_temperature
+                target:
+                  entity_id: "{{ zone_entity }}"
+                data:
+                  temperature: "{{ next_targ }}"
+              - if:
+                  - condition: template
+                    value_template: "{{ next_targ >= final_targ - 0.2 }}"
+                then:
+                  - action: input_boolean.turn_off
+                    target:
+                      entity_id: "{{ ramp_flag }}"
+
+          - conditions:
+              - condition: state
+                entity_id: input_boolean.thermal_glide_enabled
+                state: "on"
+              - condition: template
+                value_template: "{{ kind == 'cool' and is_state(ramp_flag, 'on') and is_state(zone_entity, 'cool') }}"
+            sequence:
+              - variables:
+                  curr_temp: "{{ state_attr(zone_entity, 'current_temperature') | float(76) }}"
+                  curr_targ: "{{ state_attr(zone_entity, 'temperature') | float(76) }}"
+                  final_targ: "{{ states(ramp_target_entity) | float(74) }}"
+                  next_targ: "{{ [final_targ, ([curr_targ, curr_temp] | min - step) | round(0)] | max }}"
+              - action: climate.set_temperature
+                target:
+                  entity_id: "{{ zone_entity }}"
+                data:
+                  temperature: "{{ next_targ }}"
+              - if:
+                  - condition: template
+                    value_template: "{{ next_targ <= final_targ + 0.2 }}"
+                then:
+                  - action: input_boolean.turn_off
+                    target:
+                      entity_id: "{{ ramp_flag }}"
+
+  # ----------------------------------------------------------------------------
+  # 1. DAYTIME ZONES (COOLING): KICKOFF, DEMAND WAKE-UP & OPPORTUNISTIC BATCHING
   # ----------------------------------------------------------------------------
   - id: hvac_closed_loop_daytime_kickoff
     alias: "HVAC - 1. Daytime Zones Demand Wake-Up, Batching & Glide Kickoff"
@@ -436,6 +943,8 @@ automation:
       - condition: state
         entity_id: input_boolean.thermal_glide_enabled
         state: "on"
+      - condition: template
+        value_template: "{{ states('input_select.hvac_season_mode') in ['Auto', 'Cool Only'] }}"
       - condition: template
         value_template: >
           {% set start_t = today_at(states('input_datetime.thermal_glide_start')) %}
@@ -561,7 +1070,7 @@ automation:
               swing_mode: "1"
 
   # ----------------------------------------------------------------------------
-  # 2. MASTER BEDROOM MSZ-GL09NA: 8:30 PM OVERLAP PRE-COOL & DEMAND WAKE-UP
+  # 2. MASTER BEDROOM MSZ-GL09NA (COOLING): 8:30 PM OVERLAP PRE-COOL & DEMAND
   # ----------------------------------------------------------------------------
   - id: hvac_closed_loop_master_kickoff
     alias: "HVAC - 2. Master Bedroom 8:30 PM Overlap Pre-Cool & Demand Wake-Up"
@@ -581,6 +1090,8 @@ automation:
       - condition: state
         entity_id: input_boolean.thermal_glide_enabled
         state: "on"
+      - condition: template
+        value_template: "{{ states('input_select.hvac_season_mode') in ['Auto', 'Cool Only'] }}"
       - condition: not
         conditions:
           - condition: state
@@ -630,7 +1141,7 @@ automation:
               swing_mode: "1"
 
   # ----------------------------------------------------------------------------
-  # 3A. TEMPERATURE-TRIGGERED CLOSED-LOOP 2°F STEP-DOWN ENGINE (Per-Zone Safe)
+  # 3A. TEMPERATURE-TRIGGERED CLOSED-LOOP 2°F STEP-DOWN ENGINE (COOLING)
   # ----------------------------------------------------------------------------
   - id: hvac_closed_loop_step_down_engine
     alias: "HVAC - 3A. Closed-Loop 2°F Step-Down Engine"
@@ -680,6 +1191,8 @@ automation:
         entity_id: input_boolean.thermal_glide_enabled
         state: "on"
       - condition: template
+        value_template: "{{ states('input_select.hvac_season_mode') in ['Auto', 'Cool Only'] }}"
+      - condition: template
         value_template: >
           {% set start_t = today_at(states('input_datetime.thermal_glide_start')) %}
           {% set end_t = today_at('02:00:00') %}
@@ -708,8 +1221,10 @@ automation:
           temperature: "{{ next_targ }}"
 
   # ----------------------------------------------------------------------------
-  # 3B. DYNAMIC FAN GOVERNOR: 'LOW' (SLZ-KF12NA) / 'QUIET' (MSZ-GL09NA) AT IDLE,
-  #     INSTANT 'AUTO' ON ACTIVE COOLING (Respects per-zone manual override)
+  # 3B. DYNAMIC FAN GOVERNOR (COOLING ONLY): 'LOW' (SLZ-KF12NA) / 'QUIET'
+  #     (MSZ-GL09NA) AT IDLE, INSTANT 'AUTO' ON ACTIVE COOLING.
+  #     Kept cooling-only because Mitsubishi natively stops the indoor blower
+  #     during heating thermo-off for cold-draft protection.
   # ----------------------------------------------------------------------------
   - id: hvac_cooling_idle_quiet_fan_governor
     alias: "HVAC - 3B. Dynamic Quiet/Low Fan on Cooling Thermo-Off"
@@ -781,6 +1296,8 @@ automation:
       - condition: state
         entity_id: input_boolean.thermal_glide_enabled
         state: "on"
+      - condition: template
+        value_template: "{{ states('input_select.hvac_season_mode') in ['Auto', 'Cool Only'] }}"
     action:
       - variables:
           parts: "{{ trigger.id.split('|') }}"
@@ -798,7 +1315,7 @@ automation:
               fan_mode: "{{ desired_fan }}"
 
   # ----------------------------------------------------------------------------
-  # 3C. FLOOR COAST-TO-OFF DEADBAND (Respects Per-Zone Override, Guest & Overlap)
+  # 3C. FLOOR COAST-TO-OFF DEADBAND (COOLING)
   # ----------------------------------------------------------------------------
   - id: hvac_floor_coast_to_off
     alias: "HVAC - 3C. Floor Coast-to-Off Deadband"
@@ -848,6 +1365,8 @@ automation:
       - condition: state
         entity_id: input_boolean.thermal_glide_enabled
         state: "on"
+      - condition: template
+        value_template: "{{ states('input_select.hvac_season_mode') in ['Auto', 'Cool Only'] }}"
       - condition: template
         value_template: >
           {% set start_t = today_at(states('input_datetime.thermal_glide_start')) %}
@@ -904,7 +1423,6 @@ automation:
           - condition: state
             entity_id: input_boolean.thermal_glide_enabled
             state: "on"
-          # Skip self-tuning if Living Room is currently under a manual override
           - condition: not
             conditions:
               - condition: state
@@ -1027,7 +1545,8 @@ automation:
                   value: "{{ states('sensor.max_active_heating_modulation_delta') | float(0) }}"
 
   # ----------------------------------------------------------------------------
-  # 5A. 2:00 AM HARD SHUTOFF (PER-ZONE OVERRIDE SAFE), SUMMARY CSV & SQLITE ARCHIVER
+  # 5A. 2:00 AM HARD SHUTOFF (COOLING & NON-FLOOR-GUARD ZONES), SUMMARY CSV &
+  #     SQLITE ARCHIVER
   # ----------------------------------------------------------------------------
   - id: hvac_2am_hard_shutoff_and_archive
     alias: "HVAC - 5A. 2:00 AM Hard Shutoff, Daily Summary CSV & SQLite Archive"
@@ -1042,6 +1561,8 @@ automation:
             entity_id: input_boolean.thermal_glide_enabled
             state: "on"
         then:
+          - variables:
+              heat_allowed: "{{ states('input_select.hvac_season_mode') in ['Auto', 'Heat Only'] }}"
           - if:
               - condition: not
                 conditions:
@@ -1062,22 +1583,22 @@ automation:
               - action: climate.turn_off
                 target:
                   entity_id: climate.office_mitp_heat_pump_2_climate
+          # Keep Bedroom 2 on only if Guest Mode + active overnight winter heating
           - if:
-              - condition: not
-                conditions:
-                  - condition: state
-                    entity_id: timer.hvac_override_bedroom_2
-                    state: "active"
+              - condition: template
+                value_template: >
+                  {{ not is_state('timer.hvac_override_bedroom_2', 'active') and
+                     not (heat_allowed and is_state('input_boolean.b2_guest_mode', 'on') and is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'heat')) }}
             then:
               - action: climate.turn_off
                 target:
                   entity_id: climate.bedroom_2_mitp_heat_pump_3_climate
+          # Keep Master Bedroom on only if actively running overnight winter heating
           - if:
-              - condition: not
-                conditions:
-                  - condition: state
-                    entity_id: timer.hvac_override_master_bedroom
-                    state: "active"
+              - condition: template
+                value_template: >
+                  {{ not is_state('timer.hvac_override_master_bedroom', 'active') and
+                     not (heat_allowed and is_state('climate.bedroom_mitp_heat_pump_1_climate', 'heat')) }}
             then:
               - action: climate.turn_off
                 target:
@@ -1120,8 +1641,8 @@ automation:
               notification_id: hvac_archive_export_error
 
   # ----------------------------------------------------------------------------
-  # 5B. OFF-HOURS COAST WATCHDOG (Per-Zone Override Safe + Immediate Cleanup on
-  #     Override Timer Expiry)
+  # 5B. OFF-HOURS COAST WATCHDOG (Season-Aware, Per-Zone Override Safe &
+  #     Protects Active Winter Heating Windows)
   # ----------------------------------------------------------------------------
   - id: hvac_off_hours_coast_watchdog
     alias: "HVAC - 5B. Off-Hours Coast Watchdog"
@@ -1153,21 +1674,31 @@ automation:
         state: "on"
       - condition: template
         value_template: >
-          {% set start_t = today_at(states('input_datetime.thermal_glide_start')) %}
-          {{ now() >= today_at('02:01:00') and now() < start_t }}
-      # Only execute (and bump last_triggered) when at least one non-overridden head is actually on
+          {% set season = states('input_select.hvac_season_mode') %}
+          {% set cool_start = today_at(states('input_datetime.thermal_glide_start')) %}
+          {% set heat_start = today_at(states('input_datetime.winter_heat_start')) %}
+          {% set coast_end = heat_start if season == 'Heat Only' else (cool_start if season == 'Cool Only' else ([cool_start, heat_start] | min)) %}
+          {{ now() >= today_at('02:01:00') and now() < coast_end }}
+      # Only execute (and bump last_triggered) when at least one non-overridden, non-protected head is actually on
       - condition: template
         value_template: >
-          {{ (not is_state('climate.living_room', 'off') and not is_state('timer.hvac_override_living_room', 'active')) or
+          {% set heat_allowed = states('input_select.hvac_season_mode') in ['Auto', 'Heat Only'] %}
+          {% set lr_prot = heat_allowed and is_state('input_boolean.winter_morning_lr_batch', 'on') and now() >= today_at('03:45:00') and now() < today_at('04:45:00') and is_state('climate.living_room', 'heat') %}
+          {% set b2_prot = heat_allowed and is_state('input_boolean.b2_guest_mode', 'on') and now() >= today_at('02:00:00') and now() < today_at('03:45:00') and is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'heat') %}
+          {% set mb_prot = heat_allowed and now() >= today_at('02:00:00') and now() < today_at('04:45:00') and is_state('climate.bedroom_mitp_heat_pump_1_climate', 'heat') %}
+          {{ (not is_state('climate.living_room', 'off') and not is_state('timer.hvac_override_living_room', 'active') and not lr_prot) or
              (not is_state('climate.office_mitp_heat_pump_2_climate', 'off') and not is_state('timer.hvac_override_office', 'active')) or
-             (not is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'off') and not is_state('timer.hvac_override_bedroom_2', 'active')) or
-             (not is_state('climate.bedroom_mitp_heat_pump_1_climate', 'off') and
-              not is_state('timer.hvac_override_master_bedroom', 'active') and
-              not (now() >= today_at('03:45:00') and now() < today_at('04:45:00') and is_state('climate.bedroom_mitp_heat_pump_1_climate', 'heat'))) }}
+             (not is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'off') and not is_state('timer.hvac_override_bedroom_2', 'active') and not b2_prot) or
+             (not is_state('climate.bedroom_mitp_heat_pump_1_climate', 'off') and not is_state('timer.hvac_override_master_bedroom', 'active') and not mb_prot) }}
     action:
+      - variables:
+          heat_allowed: "{{ states('input_select.hvac_season_mode') in ['Auto', 'Heat Only'] }}"
+          lr_prot: "{{ heat_allowed and is_state('input_boolean.winter_morning_lr_batch', 'on') and now() >= today_at('03:45:00') and now() < today_at('04:45:00') and is_state('climate.living_room', 'heat') }}"
+          b2_prot: "{{ heat_allowed and is_state('input_boolean.b2_guest_mode', 'on') and now() >= today_at('02:00:00') and now() < today_at('03:45:00') and is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'heat') }}"
+          mb_prot: "{{ heat_allowed and now() >= today_at('02:00:00') and now() < today_at('04:45:00') and is_state('climate.bedroom_mitp_heat_pump_1_climate', 'heat') }}"
       - if:
           - condition: template
-            value_template: "{{ not is_state('climate.living_room', 'off') and not is_state('timer.hvac_override_living_room', 'active') }}"
+            value_template: "{{ not is_state('climate.living_room', 'off') and not is_state('timer.hvac_override_living_room', 'active') and not lr_prot }}"
         then:
           - action: climate.turn_off
             target:
@@ -1181,26 +1712,553 @@ automation:
               entity_id: climate.office_mitp_heat_pump_2_climate
       - if:
           - condition: template
-            value_template: "{{ not is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'off') and not is_state('timer.hvac_override_bedroom_2', 'active') }}"
+            value_template: "{{ not is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'off') and not is_state('timer.hvac_override_bedroom_2', 'active') and not b2_prot }}"
         then:
           - action: climate.turn_off
             target:
               entity_id: climate.bedroom_2_mitp_heat_pump_3_climate
       - if:
           - condition: template
-            value_template: >
-              {{ not is_state('climate.bedroom_mitp_heat_pump_1_climate', 'off') and
-                 not is_state('timer.hvac_override_master_bedroom', 'active') and
-                 not (now() >= today_at('03:45:00') and now() < today_at('04:45:00') and is_state('climate.bedroom_mitp_heat_pump_1_climate', 'heat')) }}
+            value_template: "{{ not is_state('climate.bedroom_mitp_heat_pump_1_climate', 'off') and not is_state('timer.hvac_override_master_bedroom', 'active') and not mb_prot }}"
         then:
           - action: climate.turn_off
             target:
               entity_id: climate.bedroom_mitp_heat_pump_1_climate
 
   # ----------------------------------------------------------------------------
-  # 6. WINTER 3:45 AM CLOSED-LOOP MASTER PRE-HEAT & 4:45 AM HARD SHUTOFF
-  #    Respects per-zone overrides and skips heating if another overridden zone
-  #    is actively cooling (prevents MXZ multi-zone mode conflict).
+  # 6A. WINTER EVENING HEATING PRE-CHARGE & MULTI-ZONE BATCHING (5:00–10:00 PM)
+  #     Charges thermal mass before outdoor temps plummet, pairing 2-3 heads
+  #     above the MXZ-4C36NA3's 11.4k BTU/h minimum heating floor.
+  # ----------------------------------------------------------------------------
+  - id: hvac_winter_evening_heating_kickoff
+    alias: "HVAC - 6A. Winter Evening Heating Pre-Charge & Batching"
+    mode: queued
+    max: 4
+    trigger:
+      - platform: time
+        id: scheduled_winter_start
+        at: input_datetime.winter_heat_start
+      - platform: time
+        id: scheduled_winter_mb_overlap
+        at: "20:30:00"
+      - platform: template
+        id: lr_heat_demand
+        value_template: >
+          {% set ceil = states('input_number.winter_evening_ceiling_temp') | float(68.0) %}
+          {% set curr = state_attr('climate.living_room', 'current_temperature') %}
+          {{ is_state('climate.living_room', 'off') and
+             not is_state('timer.hvac_override_living_room', 'active') and
+             is_number(curr) and (curr | float <= ceil - 2.0) }}
+        for: "00:03:00"
+      - platform: template
+        id: office_heat_demand
+        value_template: >
+          {% set ceil = states('input_number.winter_evening_ceiling_temp') | float(68.0) %}
+          {% set curr = state_attr('climate.office_mitp_heat_pump_2_climate', 'current_temperature') %}
+          {{ is_state('climate.office_mitp_heat_pump_2_climate', 'off') and
+             not is_state('timer.hvac_override_office', 'active') and
+             is_number(curr) and (curr | float <= ceil - 2.0) }}
+        for: "00:03:00"
+      - platform: template
+        id: b2_heat_demand
+        value_template: >
+          {% set ceil = states('input_number.winter_evening_ceiling_temp') | float(68.0) %}
+          {% set curr = state_attr('climate.bedroom_2_mitp_heat_pump_3_climate', 'current_temperature') %}
+          {{ is_state('input_boolean.b2_guest_mode', 'on') and
+             is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'off') and
+             not is_state('timer.hvac_override_bedroom_2', 'active') and
+             is_number(curr) and (curr | float <= ceil - 2.0) }}
+        for: "00:03:00"
+      - platform: template
+        id: mb_heat_demand
+        value_template: >
+          {% set ceil = states('input_number.winter_evening_ceiling_temp') | float(68.0) %}
+          {% set curr = state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') %}
+          {{ now() >= today_at('20:30:00') and now() < today_at('22:00:00') and
+             is_state('climate.bedroom_mitp_heat_pump_1_climate', 'off') and
+             not is_state('timer.hvac_override_master_bedroom', 'active') and
+             is_number(curr) and (curr | float <= ceil - 2.0) }}
+        for: "00:03:00"
+    condition:
+      - condition: state
+        entity_id: input_boolean.thermal_glide_enabled
+        state: "on"
+      - condition: template
+        value_template: "{{ states('input_select.hvac_season_mode') in ['Auto', 'Heat Only'] }}"
+      - condition: template
+        value_template: >
+          {% set start_t = today_at(states('input_datetime.winter_heat_start')) %}
+          {{ now() >= start_t and now() < today_at('22:00:00') }}
+      # MXZ multi-zone mode-conflict guard: never command heat if any head is currently in cool
+      - condition: template
+        value_template: >
+          {{ not is_state('climate.living_room', 'cool') and
+             not is_state('climate.office_mitp_heat_pump_2_climate', 'cool') and
+             not is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'cool') and
+             not is_state('climate.bedroom_mitp_heat_pump_1_climate', 'cool') }}
+    action:
+      - variables:
+          ceil: "{{ states('input_number.winter_evening_ceiling_temp') | float(68.0) }}"
+          is_primary_start: "{{ trigger.id == 'scheduled_winter_start' }}"
+          is_mb_start: "{{ trigger.id == 'scheduled_winter_mb_overlap' }}"
+          b2_guest: "{{ is_state('input_boolean.b2_guest_mode', 'on') }}"
+          mb_window: "{{ now() >= today_at('20:30:00') and now() < today_at('22:00:00') }}"
+
+      # 1. Living Room SLZ-KF12NA 12k Cassette (fan auto; leave swing_mode untouched)
+      - variables:
+          lr_curr: "{{ state_attr('climate.living_room', 'current_temperature') }}"
+          lr_init: "{{ [ceil | float, ((lr_curr | float(66)) + 2.0) | round(0)] | min }}"
+      - if:
+          - condition: template
+            value_template: >
+              {{ is_state('climate.living_room', 'off') and
+                 not is_state('timer.hvac_override_living_room', 'active') and
+                 is_number(lr_curr) and
+                 ((is_primary_start and (lr_curr | float) <= (ceil | float - 0.5)) or
+                  (not is_primary_start and (lr_curr | float) <= (ceil | float - 1.3))) }}
+        then:
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: climate.living_room
+            data:
+              hvac_mode: heat
+          - delay: "00:00:02"
+          - action: climate.set_temperature
+            target:
+              entity_id: climate.living_room
+            data:
+              temperature: "{{ lr_init }}"
+          - action: climate.set_fan_mode
+            target:
+              entity_id: climate.living_room
+            data:
+              fan_mode: "auto"
+
+      # 2. Office MSZ-GL09NA 9k Wall-Mount (fan auto, downward vane "4")
+      - variables:
+          off_curr: "{{ state_attr('climate.office_mitp_heat_pump_2_climate', 'current_temperature') }}"
+          off_init: "{{ [ceil | float, ((off_curr | float(66)) + 2.0) | round(0)] | min }}"
+      - if:
+          - condition: template
+            value_template: >
+              {{ is_state('climate.office_mitp_heat_pump_2_climate', 'off') and
+                 not is_state('timer.hvac_override_office', 'active') and
+                 is_number(off_curr) and
+                 ((is_primary_start and (off_curr | float) <= (ceil | float - 0.5)) or
+                  (not is_primary_start and (off_curr | float) <= (ceil | float - 1.3))) }}
+        then:
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: climate.office_mitp_heat_pump_2_climate
+            data:
+              hvac_mode: heat
+          - delay: "00:00:02"
+          - action: climate.set_temperature
+            target:
+              entity_id: climate.office_mitp_heat_pump_2_climate
+            data:
+              temperature: "{{ off_init }}"
+          - action: climate.set_fan_mode
+            target:
+              entity_id: climate.office_mitp_heat_pump_2_climate
+            data:
+              fan_mode: "auto"
+          - action: climate.set_swing_mode
+            target:
+              entity_id: climate.office_mitp_heat_pump_2_climate
+            data:
+              swing_mode: "4"
+
+      # 3. Bedroom 2 MSZ-GL09NA 9k (Guest Mode only)
+      - variables:
+          b2_curr: "{{ state_attr('climate.bedroom_2_mitp_heat_pump_3_climate', 'current_temperature') }}"
+          b2_init: "{{ [ceil | float, ((b2_curr | float(66)) + 2.0) | round(0)] | min }}"
+      - if:
+          - condition: template
+            value_template: >
+              {{ b2_guest and
+                 is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'off') and
+                 not is_state('timer.hvac_override_bedroom_2', 'active') and
+                 is_number(b2_curr) and
+                 ((is_primary_start and (b2_curr | float) <= (ceil | float - 0.5)) or
+                  (not is_primary_start and (b2_curr | float) <= (ceil | float - 1.3))) }}
+        then:
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: climate.bedroom_2_mitp_heat_pump_3_climate
+            data:
+              hvac_mode: heat
+          - delay: "00:00:02"
+          - action: climate.set_temperature
+            target:
+              entity_id: climate.bedroom_2_mitp_heat_pump_3_climate
+            data:
+              temperature: "{{ b2_init }}"
+          - action: climate.set_fan_mode
+            target:
+              entity_id: climate.bedroom_2_mitp_heat_pump_3_climate
+            data:
+              fan_mode: "auto"
+          - action: climate.set_swing_mode
+            target:
+              entity_id: climate.bedroom_2_mitp_heat_pump_3_climate
+            data:
+              swing_mode: "4"
+
+      # 4. Master Bedroom MSZ-GL09NA 9k (8:30–10:00 PM multi-zone overlap)
+      - variables:
+          mb_curr: "{{ state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') }}"
+          mb_init: "{{ [ceil | float, ((mb_curr | float(66)) + 2.0) | round(0)] | min }}"
+      - if:
+          - condition: template
+            value_template: >
+              {{ mb_window and
+                 is_state('climate.bedroom_mitp_heat_pump_1_climate', 'off') and
+                 not is_state('timer.hvac_override_master_bedroom', 'active') and
+                 is_number(mb_curr) and
+                 ((is_mb_start and (mb_curr | float) <= (ceil | float - 0.5)) or
+                  (not is_mb_start and (mb_curr | float) <= (ceil | float - 1.3))) }}
+        then:
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: climate.bedroom_mitp_heat_pump_1_climate
+            data:
+              hvac_mode: heat
+          - delay: "00:00:02"
+          - action: climate.set_temperature
+            target:
+              entity_id: climate.bedroom_mitp_heat_pump_1_climate
+            data:
+              temperature: "{{ mb_init }}"
+          - action: climate.set_fan_mode
+            target:
+              entity_id: climate.bedroom_mitp_heat_pump_1_climate
+            data:
+              fan_mode: "auto"
+          - action: climate.set_swing_mode
+            target:
+              entity_id: climate.bedroom_mitp_heat_pump_1_climate
+            data:
+              swing_mode: "4"
+
+  # ----------------------------------------------------------------------------
+  # 6B. WINTER CLOSED-LOOP +2°F STEP-UP & CEILING COAST-TO-OFF ENGINE
+  #     Dynamic ceilings:
+  #       Evening (winter_heat_start–22:00): winter_evening_ceiling_temp (68°F)
+  #       Overnight (22:00–03:45): winter_overnight_floor_temp + 2°F (66°F)
+  #       Morning (03:45–04:45): MB 69°F, LR 67°F (if batched); no coast-to-off
+  # ----------------------------------------------------------------------------
+  - id: hvac_winter_heating_step_up_and_coast
+    alias: "HVAC - 6B. Winter Closed-Loop +2°F Step-Up & Ceiling Coast-to-Off"
+    mode: parallel
+    max: 8
+    trigger:
+      # Step-up triggers (tighter -1.0°F / 45s lead keeps compressor in one low-RPM run)
+      - platform: template
+        id: step|climate.living_room
+        value_template: >
+          {% set e = 'climate.living_room' %}
+          {% set hs = today_at(states('input_datetime.winter_heat_start')) %}
+          {% set in_eve = now() >= hs and now() < today_at('22:00:00') %}
+          {% set in_morn = is_state('input_boolean.winter_morning_lr_batch', 'on') and now() >= today_at('03:45:00') and now() < today_at('04:45:00') %}
+          {% set ceil = (states('input_number.winter_evening_ceiling_temp') | float(68.0)) if in_eve else (67.0 if in_morn else none) %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {{ ceil is not none and is_state(e, 'heat') and
+             not is_state('timer.hvac_override_living_room', 'active') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float < ceil) and
+             (curr_t | float >= (curr_sp | float - 1.0)) }}
+        for: "00:00:45"
+      - platform: template
+        id: step|climate.office_mitp_heat_pump_2_climate
+        value_template: >
+          {% set e = 'climate.office_mitp_heat_pump_2_climate' %}
+          {% set hs = today_at(states('input_datetime.winter_heat_start')) %}
+          {% set in_eve = now() >= hs and now() < today_at('22:00:00') %}
+          {% set ceil = (states('input_number.winter_evening_ceiling_temp') | float(68.0)) if in_eve else none %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {{ ceil is not none and is_state(e, 'heat') and
+             not is_state('timer.hvac_override_office', 'active') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float < ceil) and
+             (curr_t | float >= (curr_sp | float - 1.0)) }}
+        for: "00:00:45"
+      - platform: template
+        id: step|climate.bedroom_2_mitp_heat_pump_3_climate
+        value_template: >
+          {% set e = 'climate.bedroom_2_mitp_heat_pump_3_climate' %}
+          {% set hs = today_at(states('input_datetime.winter_heat_start')) %}
+          {% set in_eve = now() >= hs and now() < today_at('22:00:00') %}
+          {% set in_night = now() >= today_at('22:00:00') or now() < today_at('03:45:00') %}
+          {% set ceil = (states('input_number.winter_evening_ceiling_temp') | float(68.0)) if in_eve else ((states('input_number.winter_overnight_floor_temp') | float(64.0) + 2.0) if (in_night and is_state('input_boolean.b2_guest_mode', 'on')) else none) %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {{ ceil is not none and is_state(e, 'heat') and
+             not is_state('timer.hvac_override_bedroom_2', 'active') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float < ceil) and
+             (curr_t | float >= (curr_sp | float - 1.0)) }}
+        for: "00:00:45"
+      - platform: template
+        id: step|climate.bedroom_mitp_heat_pump_1_climate
+        value_template: >
+          {% set e = 'climate.bedroom_mitp_heat_pump_1_climate' %}
+          {% set hs = today_at(states('input_datetime.winter_heat_start')) %}
+          {% set in_eve = now() >= hs and now() < today_at('22:00:00') %}
+          {% set in_night = now() >= today_at('22:00:00') or now() < today_at('03:45:00') %}
+          {% set in_morn = now() >= today_at('03:45:00') and now() < today_at('04:45:00') %}
+          {% set ceil = (states('input_number.winter_evening_ceiling_temp') | float(68.0)) if in_eve else ((states('input_number.winter_overnight_floor_temp') | float(64.0) + 2.0) if in_night else (69.0 if in_morn else none)) %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {{ ceil is not none and is_state(e, 'heat') and
+             not is_state('timer.hvac_override_master_bedroom', 'active') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float < ceil) and
+             (curr_t | float >= (curr_sp | float - 1.0)) }}
+        for: "00:00:45"
+
+      # Ceiling coast-to-off triggers (evening & overnight only; excluded during 03:45–04:45 morning pre-heat)
+      - platform: template
+        id: coast|climate.living_room
+        value_template: >
+          {% set e = 'climate.living_room' %}
+          {% set hs = today_at(states('input_datetime.winter_heat_start')) %}
+          {% set in_eve = now() >= hs and now() < today_at('22:00:00') %}
+          {% set ceil = states('input_number.winter_evening_ceiling_temp') | float(68.0) %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {{ in_eve and is_state(e, 'heat') and
+             not is_state('timer.hvac_override_living_room', 'active') and
+             is_state_attr(e, 'hvac_action', 'idle') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float >= ceil) and (curr_t | float >= ceil - 0.5) }}
+        for: "00:03:00"
+      - platform: template
+        id: coast|climate.office_mitp_heat_pump_2_climate
+        value_template: >
+          {% set e = 'climate.office_mitp_heat_pump_2_climate' %}
+          {% set hs = today_at(states('input_datetime.winter_heat_start')) %}
+          {% set in_eve = now() >= hs and now() < today_at('22:00:00') %}
+          {% set ceil = states('input_number.winter_evening_ceiling_temp') | float(68.0) %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {{ in_eve and is_state(e, 'heat') and
+             not is_state('timer.hvac_override_office', 'active') and
+             is_state_attr(e, 'hvac_action', 'idle') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float >= ceil) and (curr_t | float >= ceil - 0.5) }}
+        for: "00:03:00"
+      - platform: template
+        id: coast|climate.bedroom_2_mitp_heat_pump_3_climate
+        value_template: >
+          {% set e = 'climate.bedroom_2_mitp_heat_pump_3_climate' %}
+          {% set hs = today_at(states('input_datetime.winter_heat_start')) %}
+          {% set in_eve = now() >= hs and now() < today_at('22:00:00') %}
+          {% set in_night = now() >= today_at('22:00:00') or now() < today_at('03:45:00') %}
+          {% set ceil = (states('input_number.winter_evening_ceiling_temp') | float(68.0)) if in_eve else ((states('input_number.winter_overnight_floor_temp') | float(64.0) + 2.0) if (in_night and is_state('input_boolean.b2_guest_mode', 'on')) else none) %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {{ ceil is not none and is_state(e, 'heat') and
+             not is_state('timer.hvac_override_bedroom_2', 'active') and
+             is_state_attr(e, 'hvac_action', 'idle') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float >= ceil) and (curr_t | float >= ceil - 0.5) }}
+        for: "00:03:00"
+      - platform: template
+        id: coast|climate.bedroom_mitp_heat_pump_1_climate
+        value_template: >
+          {% set e = 'climate.bedroom_mitp_heat_pump_1_climate' %}
+          {% set hs = today_at(states('input_datetime.winter_heat_start')) %}
+          {% set in_eve = now() >= hs and now() < today_at('22:00:00') %}
+          {% set in_night = now() >= today_at('22:00:00') or now() < today_at('03:45:00') %}
+          {% set ceil = (states('input_number.winter_evening_ceiling_temp') | float(68.0)) if in_eve else ((states('input_number.winter_overnight_floor_temp') | float(64.0) + 2.0) if in_night else none) %}
+          {% set curr_t = state_attr(e, 'current_temperature') %}
+          {% set curr_sp = state_attr(e, 'temperature') %}
+          {{ ceil is not none and is_state(e, 'heat') and
+             not is_state('timer.hvac_override_master_bedroom', 'active') and
+             is_state_attr(e, 'hvac_action', 'idle') and
+             is_number(curr_t) and is_number(curr_sp) and
+             (curr_sp | float >= ceil) and (curr_t | float >= ceil - 0.5) }}
+        for: "00:03:00"
+    condition:
+      - condition: state
+        entity_id: input_boolean.thermal_glide_enabled
+        state: "on"
+      - condition: template
+        value_template: "{{ states('input_select.hvac_season_mode') in ['Auto', 'Heat Only'] }}"
+    action:
+      - variables:
+          parts: "{{ trigger.id.split('|') }}"
+          kind: "{{ parts[0] }}"
+          zone_entity: "{{ parts[1] }}"
+          hs: "{{ today_at(states('input_datetime.winter_heat_start')) }}"
+          in_eve: "{{ now() >= today_at(states('input_datetime.winter_heat_start')) and now() < today_at('22:00:00') }}"
+          in_night: "{{ now() >= today_at('22:00:00') or now() < today_at('03:45:00') }}"
+          in_morn: "{{ now() >= today_at('03:45:00') and now() < today_at('04:45:00') }}"
+          eve_ceil: "{{ states('input_number.winter_evening_ceiling_temp') | float(68.0) }}"
+          night_ceil: "{{ states('input_number.winter_overnight_floor_temp') | float(64.0) + 2.0 }}"
+          zone_ceiling: >
+            {% if in_eve %}
+              {{ eve_ceil }}
+            {% elif in_night %}
+              {{ night_ceil }}
+            {% elif in_morn and zone_entity == 'climate.bedroom_mitp_heat_pump_1_climate' %}
+              69.0
+            {% elif in_morn and zone_entity == 'climate.living_room' and is_state('input_boolean.winter_morning_lr_batch', 'on') %}
+              67.0
+            {% else %}
+              0
+            {% endif %}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ kind == 'step' and (zone_ceiling | float(0) > 0) }}"
+            sequence:
+              - variables:
+                  curr_temp: "{{ state_attr(zone_entity, 'current_temperature') | float(66) }}"
+                  curr_targ: "{{ state_attr(zone_entity, 'temperature') | float(66) }}"
+                  next_targ: "{{ [zone_ceiling | float, ([curr_targ, curr_temp] | max + 2.0) | round(0)] | min }}"
+              - action: climate.set_temperature
+                target:
+                  entity_id: "{{ zone_entity }}"
+                data:
+                  temperature: "{{ next_targ }}"
+
+          - conditions:
+              - condition: template
+                value_template: "{{ kind == 'coast' }}"
+            sequence:
+              - action: climate.turn_off
+                target:
+                  entity_id: "{{ zone_entity }}"
+
+  # ----------------------------------------------------------------------------
+  # 6C. WINTER OVERNIGHT SLEEP FLOOR GUARD (10:00 PM – 3:45 AM)
+  #     Stays completely off on mild LA nights; prevents MB (and B2 if guest)
+  #     from dropping below winter_overnight_floor_temp (default 64°F).
+  # ----------------------------------------------------------------------------
+  - id: hvac_winter_overnight_floor_guard
+    alias: "HVAC - 6C. Winter Overnight Sleep Floor Guard (10PM–3:45AM)"
+    mode: queued
+    max: 4
+    trigger:
+      - platform: time
+        id: window_open_10pm
+        at: "22:00:00"
+      - platform: template
+        id: mb_floor_demand
+        value_template: >
+          {% set fl = states('input_number.winter_overnight_floor_temp') | float(64.0) %}
+          {% set curr = state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') %}
+          {{ is_state('climate.bedroom_mitp_heat_pump_1_climate', 'off') and
+             not is_state('timer.hvac_override_master_bedroom', 'active') and
+             is_number(curr) and (curr | float < fl) }}
+        for: "00:03:00"
+      - platform: template
+        id: b2_floor_demand
+        value_template: >
+          {% set fl = states('input_number.winter_overnight_floor_temp') | float(64.0) %}
+          {% set curr = state_attr('climate.bedroom_2_mitp_heat_pump_3_climate', 'current_temperature') %}
+          {{ is_state('input_boolean.b2_guest_mode', 'on') and
+             is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'off') and
+             not is_state('timer.hvac_override_bedroom_2', 'active') and
+             is_number(curr) and (curr | float < fl) }}
+        for: "00:03:00"
+    condition:
+      - condition: state
+        entity_id: input_boolean.thermal_glide_enabled
+        state: "on"
+      - condition: template
+        value_template: "{{ states('input_select.hvac_season_mode') in ['Auto', 'Heat Only'] }}"
+      - condition: template
+        value_template: "{{ now() >= today_at('22:00:00') or now() < today_at('03:45:00') }}"
+      # MXZ multi-zone mode-conflict guard: never command heat if any head is currently in cool
+      - condition: template
+        value_template: >
+          {{ not is_state('climate.living_room', 'cool') and
+             not is_state('climate.office_mitp_heat_pump_2_climate', 'cool') and
+             not is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'cool') and
+             not is_state('climate.bedroom_mitp_heat_pump_1_climate', 'cool') }}
+    action:
+      - variables:
+          fl: "{{ states('input_number.winter_overnight_floor_temp') | float(64.0) }}"
+          ceil: "{{ (states('input_number.winter_overnight_floor_temp') | float(64.0)) + 2.0 }}"
+          b2_guest: "{{ is_state('input_boolean.b2_guest_mode', 'on') }}"
+          mb_curr: "{{ state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') }}"
+          b2_curr: "{{ state_attr('climate.bedroom_2_mitp_heat_pump_3_climate', 'current_temperature') }}"
+          mb_init: "{{ [ceil | float, ((mb_curr | float(63)) + 2.0) | round(0)] | min }}"
+          b2_init: "{{ [ceil | float, ((b2_curr | float(63)) + 2.0) | round(0)] | min }}"
+
+      # Master Bedroom MSZ-GL09NA
+      - if:
+          - condition: template
+            value_template: >
+              {{ is_state('climate.bedroom_mitp_heat_pump_1_climate', 'off') and
+                 not is_state('timer.hvac_override_master_bedroom', 'active') and
+                 is_number(mb_curr) and
+                 (((trigger.id in ['window_open_10pm', 'mb_floor_demand']) and (mb_curr | float < fl | float)) or
+                  (trigger.id == 'b2_floor_demand' and (mb_curr | float < fl | float + 0.7))) }}
+        then:
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: climate.bedroom_mitp_heat_pump_1_climate
+            data:
+              hvac_mode: heat
+          - delay: "00:00:02"
+          - action: climate.set_temperature
+            target:
+              entity_id: climate.bedroom_mitp_heat_pump_1_climate
+            data:
+              temperature: "{{ mb_init }}"
+          - action: climate.set_fan_mode
+            target:
+              entity_id: climate.bedroom_mitp_heat_pump_1_climate
+            data:
+              fan_mode: "auto"
+          - action: climate.set_swing_mode
+            target:
+              entity_id: climate.bedroom_mitp_heat_pump_1_climate
+            data:
+              swing_mode: "4"
+
+      # Bedroom 2 MSZ-GL09NA (Guest Mode only; opportunistically batches with MB)
+      - if:
+          - condition: template
+            value_template: >
+              {{ b2_guest and
+                 is_state('climate.bedroom_2_mitp_heat_pump_3_climate', 'off') and
+                 not is_state('timer.hvac_override_bedroom_2', 'active') and
+                 is_number(b2_curr) and
+                 (((trigger.id in ['window_open_10pm', 'b2_floor_demand']) and (b2_curr | float < fl | float)) or
+                  (trigger.id == 'mb_floor_demand' and (b2_curr | float < fl | float + 0.7))) }}
+        then:
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: climate.bedroom_2_mitp_heat_pump_3_climate
+            data:
+              hvac_mode: heat
+          - delay: "00:00:02"
+          - action: climate.set_temperature
+            target:
+              entity_id: climate.bedroom_2_mitp_heat_pump_3_climate
+            data:
+              temperature: "{{ b2_init }}"
+          - action: climate.set_fan_mode
+            target:
+              entity_id: climate.bedroom_2_mitp_heat_pump_3_climate
+            data:
+              fan_mode: "auto"
+          - action: climate.set_swing_mode
+            target:
+              entity_id: climate.bedroom_2_mitp_heat_pump_3_climate
+            data:
+              swing_mode: "4"
+
+  # ----------------------------------------------------------------------------
+  # 6. WINTER 3:45 AM CLOSED-LOOP MASTER PRE-HEAT (+ OPTIONAL 12K LR BATCH)
+  #    & 4:45 AM HARD SHUTOFF. Step-up ramping is unified in HVAC - 6B.
   # ----------------------------------------------------------------------------
   - id: hvac_winter_morning_preheat
     alias: "HVAC - 6. Winter 3:45 AM Closed-Loop Master Pre-Heat & 4:45 AM Hard Off"
@@ -1213,6 +2271,7 @@ automation:
       - platform: template
         id: demand_heat
         value_template: >
+          {% set cutoff = states('input_number.winter_morning_outdoor_cutoff') | float(60.0) %}
           {% set mb_t = state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') %}
           {% set cond_t = states('sensor.bedroom_mitp_heat_pump_1_outdoor_temperature') %}
           {% set wx_t = state_attr('weather.home', 'temperature') %}
@@ -1220,15 +2279,7 @@ automation:
           {{ is_state('climate.bedroom_mitp_heat_pump_1_climate', 'off') and
              not is_state('timer.hvac_override_master_bedroom', 'active') and
              is_number(mb_t) and (mb_t | float < 68.0) and
-             (out_t is not none) and (out_t < 58.0) }}
-        for: "00:03:00"
-      - platform: template
-        id: step_up_heat
-        value_template: >
-          {{ is_state('climate.bedroom_mitp_heat_pump_1_climate', 'heat') and
-             not is_state('timer.hvac_override_master_bedroom', 'active') and
-             (state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'temperature') | float(69) < 69.0) and
-             (state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') | float(0) >= (state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'temperature') | float(69) - 0.5)) }}
+             (out_t is not none) and (out_t < cutoff) }}
         for: "00:03:00"
       - platform: time
         id: stop_heat
@@ -1239,12 +2290,17 @@ automation:
         state: "on"
     action:
       - variables:
+          heat_allowed: "{{ states('input_select.hvac_season_mode') in ['Auto', 'Heat Only'] }}"
+          cutoff: "{{ states('input_number.winter_morning_outdoor_cutoff') | float(60.0) }}"
+          lr_batch: "{{ is_state('input_boolean.winter_morning_lr_batch', 'on') }}"
           mb_raw: "{{ state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') }}"
+          lr_raw: "{{ state_attr('climate.living_room', 'current_temperature') }}"
           cond_raw: "{{ states('sensor.bedroom_mitp_heat_pump_1_outdoor_temperature') }}"
           wx_raw: "{{ state_attr('weather.home', 'temperature') }}"
           cond_ok: "{{ is_number(cond_raw) }}"
           wx_ok: "{{ is_number(wx_raw) }}"
           mb_ok: "{{ is_number(mb_raw) }}"
+          lr_ok: "{{ is_number(lr_raw) }}"
           eff_outdoor_t: "{{ cond_raw | float if cond_ok else (wx_raw | float if wx_ok else none) }}"
           other_zone_overridden_cool: >
             {{ (is_state('timer.hvac_override_living_room', 'active') and is_state('climate.living_room', 'cool')) or
@@ -1254,7 +2310,7 @@ automation:
       # Alert immediately on 03:45 check if local condenser thermistor or MB sensor is unavailable
       - if:
           - condition: template
-            value_template: "{{ trigger.id == 'start_heat' and (not cond_ok or not mb_ok) }}"
+            value_template: "{{ heat_allowed and trigger.id == 'start_heat' and (not cond_ok or not mb_ok) }}"
         then:
           - action: persistent_notification.create
             data:
@@ -1267,6 +2323,8 @@ automation:
 
       - choose:
           - conditions:
+              - condition: template
+                value_template: "{{ heat_allowed }}"
               - condition: trigger
                 id:
                   - start_heat
@@ -1284,17 +2342,23 @@ automation:
               - condition: template
                 value_template: >
                   {{ mb_ok and (mb_raw | float < 68.0) and
-                     (eff_outdoor_t is not none) and (eff_outdoor_t | float < 58.0) }}
+                     (eff_outdoor_t is not none) and (eff_outdoor_t | float < cutoff | float) }}
             sequence:
               - variables:
                   mb_curr: "{{ mb_raw | float(67) }}"
                   mb_init: "{{ [69.0, (mb_curr + 2.0) | round(0)] | min }}"
+                  mb_already_heat: "{{ is_state('climate.bedroom_mitp_heat_pump_1_climate', 'heat') }}"
+                  mb_curr_targ: "{{ state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'temperature') | float(0) }}"
+                  lr_curr: "{{ lr_raw | float(65) }}"
+                  lr_init: "{{ [67.0, (lr_curr + 2.0) | round(0)] | min }}"
+                  lr_should_heat: >
+                    {{ lr_batch and lr_ok and (lr_curr | float < 67.0) and
+                       not is_state('timer.hvac_override_living_room', 'active') and
+                       (is_state('climate.living_room', 'off') or
+                        (is_state('climate.living_room', 'heat') and (state_attr('climate.living_room', 'temperature') | float(0) < lr_init | float))) }}
               - if:
-                  - condition: not
-                    conditions:
-                      - condition: state
-                        entity_id: timer.hvac_override_living_room
-                        state: "active"
+                  - condition: template
+                    value_template: "{{ not lr_batch and not is_state('timer.hvac_override_living_room', 'active') }}"
                 then:
                   - action: climate.turn_off
                     target:
@@ -1320,17 +2384,26 @@ automation:
                     target:
                       entity_id: climate.bedroom_2_mitp_heat_pump_3_climate
               - delay: "00:00:05"
-              - action: climate.set_hvac_mode
-                target:
-                  entity_id: climate.bedroom_mitp_heat_pump_1_climate
-                data:
-                  hvac_mode: heat
-              - delay: "00:00:02"
-              - action: climate.set_temperature
-                target:
-                  entity_id: climate.bedroom_mitp_heat_pump_1_climate
-                data:
-                  temperature: "{{ mb_init }}"
+              # Master Bedroom: cleanly start OR upgrade an active overnight floor-guard cycle to 69°F ramp
+              - if:
+                  - condition: template
+                    value_template: "{{ not mb_already_heat }}"
+                then:
+                  - action: climate.set_hvac_mode
+                    target:
+                      entity_id: climate.bedroom_mitp_heat_pump_1_climate
+                    data:
+                      hvac_mode: heat
+                  - delay: "00:00:02"
+              - if:
+                  - condition: template
+                    value_template: "{{ not mb_already_heat or (mb_init | float > mb_curr_targ | float) }}"
+                then:
+                  - action: climate.set_temperature
+                    target:
+                      entity_id: climate.bedroom_mitp_heat_pump_1_climate
+                    data:
+                      temperature: "{{ mb_init }}"
               - action: climate.set_fan_mode
                 target:
                   entity_id: climate.bedroom_mitp_heat_pump_1_climate
@@ -1341,28 +2414,31 @@ automation:
                   entity_id: climate.bedroom_mitp_heat_pump_1_climate
                 data:
                   swing_mode: "4"
-
-          - conditions:
-              - condition: trigger
-                id: step_up_heat
-              - condition: not
-                conditions:
-                  - condition: state
-                    entity_id: timer.hvac_override_master_bedroom
-                    state: "active"
-              - condition: time
-                after: "03:45:00"
-                before: "04:45:00"
-            sequence:
-              - variables:
-                  curr_temp: "{{ state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'current_temperature') | float(67) }}"
-                  curr_targ: "{{ state_attr('climate.bedroom_mitp_heat_pump_1_climate', 'temperature') | float(67) }}"
-                  next_targ: "{{ [69.0, ([curr_targ, curr_temp] | max + 2.0) | round(0)] | min }}"
-              - action: climate.set_temperature
-                target:
-                  entity_id: climate.bedroom_mitp_heat_pump_1_climate
-                data:
-                  temperature: "{{ next_targ }}"
+              # Optional batched Living Room SLZ-KF12NA (12k) lifts total load to 21k BTU (fan auto; no swing_mode)
+              - if:
+                  - condition: template
+                    value_template: "{{ lr_should_heat }}"
+                then:
+                  - if:
+                      - condition: template
+                        value_template: "{{ is_state('climate.living_room', 'off') }}"
+                    then:
+                      - action: climate.set_hvac_mode
+                        target:
+                          entity_id: climate.living_room
+                        data:
+                          hvac_mode: heat
+                      - delay: "00:00:02"
+                  - action: climate.set_temperature
+                    target:
+                      entity_id: climate.living_room
+                    data:
+                      temperature: "{{ lr_init }}"
+                  - action: climate.set_fan_mode
+                    target:
+                      entity_id: climate.living_room
+                    data:
+                      fan_mode: "auto"
 
           - conditions:
               - condition: trigger
@@ -1383,3 +2459,10 @@ automation:
                   - action: climate.turn_off
                     target:
                       entity_id: climate.bedroom_mitp_heat_pump_1_climate
+              - if:
+                  - condition: template
+                    value_template: "{{ not is_state('timer.hvac_override_living_room', 'active') and is_state('climate.living_room', 'heat') }}"
+                then:
+                  - action: climate.turn_off
+                    target:
+                      entity_id: climate.living_room
